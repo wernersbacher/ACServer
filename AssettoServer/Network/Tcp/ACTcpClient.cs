@@ -995,10 +995,21 @@ public class ACTcpClient : IClient
             }
             finally
             {
-                DisconnectTokenSource.Dispose();
-                if (IsConnected)
+                try
+                {
+                    // always: DisconnectClientAsync checks IsConnected under the connect semaphore, so a slot being
+                    // assigned to this client at the same moment (TrySecureSlotAsync) is released as well
                     await _entryCarManager.DisconnectClientAsync(this);
-                TcpClient.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(ex, "Error disconnecting {ClientName}", Name);
+                }
+                finally
+                {
+                    DisconnectTokenSource.Dispose();
+                    TcpClient.Dispose();
+                }
             }
         }
     }
