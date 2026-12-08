@@ -233,6 +233,33 @@ public class StewardAppMessagesTests
         Assert.That(messages.Frames("café"), Is.Null);
         Assert.That(messages.Frames(new string('x', StewardAppMessages.MaxOutgoing + 1)), Is.Null);
     }
+
+    [Test]
+    public void FramesGoOnlyWhereTheOutgoingQueueHasRoomForAllOfThem()
+    {
+        var (messages, _) = Create();
+        var sent = new List<string>();
+        var largest = new string('x', StewardAppMessages.MaxOutgoing);
+        var frames = (StewardAppMessages.MaxOutgoing + StewardAppFrames.MaxChunk - 1) / StewardAppFrames.MaxChunk;
+
+        Assert.That(messages.Send(() => 0, sent.Add, largest), Is.EqualTo(StewardAppSendResult.Sent), "the largest message fits into an idle queue");
+        Assert.That(sent, Has.Count.EqualTo(frames));
+        Assert.That(frames, Is.LessThanOrEqualTo(StewardAppMessages.MaxQueuedWithFrames));
+
+        sent.Clear();
+        Assert.That(messages.Send(() => StewardAppMessages.MaxQueuedWithFrames - frames + 1, sent.Add, largest), Is.EqualTo(StewardAppSendResult.Busy),
+            "a slow client is not disconnected by a full queue: nothing is sent");
+        Assert.That(sent, Is.Empty);
+
+        Assert.That(messages.Send(() => StewardAppMessages.MaxQueuedWithFrames - 1, sent.Add, "R 1 200 {}"), Is.EqualTo(StewardAppSendResult.Sent));
+        Assert.That(messages.Send(() => StewardAppMessages.MaxQueuedWithFrames, sent.Add, "R 1 200 {}"), Is.EqualTo(StewardAppSendResult.Busy));
+        Assert.That(sent, Has.Count.EqualTo(1));
+        Assert.That(StewardAppMessages.MaxQueuedWithFrames, Is.LessThan(AssettoServer.Network.Tcp.ACTcpClient.OutgoingPacketCapacity),
+            "room stays for the game's packets");
+
+        var (disabled, _) = Create(enabled: false);
+        Assert.That(disabled.Send(() => 0, sent.Add, "x"), Is.EqualTo(StewardAppSendResult.Stale));
+    }
 }
 
 public class StewardAppMessageCommandTests
@@ -256,11 +283,27 @@ public class StewardAppMessageCommandTests
         public Task<bool> BanAsync(int carId, ulong guid, string? reason) => Task.FromResult(false);
         public bool AppMessagesSupported => Supported;
 
-        public bool SendAppMessage(int carId, ulong guid, string payload)
+        public StewardAppSendResult Result { get; set; } = StewardAppSendResult.Sent;
+
+        public StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload)
         {
-            Sent.Add($"{carId} {guid} {payload}");
-            return true;
+            if (Result == StewardAppSendResult.Sent)
+                Sent.Add($"{carId} {guid} {payload}");
+            return Result;
         }
+    }
+
+    [Test]
+    public async Task AFullOutgoingQueueIsBusyNotOk()
+    {
+        var target = new AppTarget { Result = StewardAppSendResult.Busy };
+        var executor = new StewardCommandExecutor(target);
+
+        var result = await executor.ExecuteAsync(AppMessage("b1", "R 1 200 {}"));
+
+        Assert.That(result.Ok, Is.False);
+        Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Busy));
+        Assert.That(target.Sent, Is.Empty);
     }
 
     private static StewardCommand AppMessage(string id, string? payload, int carId = 1, ulong guid = Driver) =>

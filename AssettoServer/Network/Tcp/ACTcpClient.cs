@@ -71,7 +71,11 @@ public class ACTcpClient : IClient
 
     private static ThreadLocal<byte[]> UdpSendBuffer { get; } = new(() => GC.AllocateArray<byte>(1500, true));
     private byte[] TcpSendBuffer { get; } = GC.AllocateArray<byte>(ushort.MaxValue + 2, true);
-    private Channel<IOutgoingNetworkPacket> OutgoingPacketChannel { get; } = Channel.CreateBounded<IOutgoingNetworkPacket>(256);
+    /// <summary>Packets the outgoing TCP queue holds; a packet that does not fit disconnects the client (<see cref="SendPacket{TPacket}"/>).</summary>
+    internal const int OutgoingPacketCapacity = 256;
+    private Channel<IOutgoingNetworkPacket> OutgoingPacketChannel { get; } = Channel.CreateBounded<IOutgoingNetworkPacket>(OutgoingPacketCapacity);
+    /// <summary>Packets waiting in the outgoing TCP queue now.</summary>
+    internal int QueuedOutgoingPackets => OutgoingPacketChannel.Reader.Count;
     private CancellationTokenSource DisconnectTokenSource { get; } = new();
     private Task? SendLoopTask { get; set; }
     private long LastChatTime { get; set; }

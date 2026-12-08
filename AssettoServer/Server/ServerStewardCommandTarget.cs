@@ -85,8 +85,8 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
 
     public bool AppMessagesSupported => _appMessages is { Enabled: true };
 
-    public bool SendAppMessage(int carId, ulong guid, string payload) =>
-        Client(carId, guid) is { } client && _appMessages != null && _appMessages.Send(client, payload);
+    public StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) =>
+        Client(carId, guid) is { } client && _appMessages != null ? _appMessages.Send(client, payload) : StewardAppSendResult.Stale;
 
     public async Task<bool> BanAsync(int carId, ulong guid, string? reason)
     {

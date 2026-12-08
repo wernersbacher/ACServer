@@ -72,6 +72,11 @@ internal static class StewardCommandErrors
     public const string Unsupported = "unsupported";
     /// <summary>The command failed while it ran.</summary>
     public const string Failed = "failed";
+    /// <summary>
+    /// app_message: the client's outgoing queue has no room for the frames now (a slow connection); nothing was sent and the
+    /// client stays connected. ACPitwall treats it like a failed send.
+    /// </summary>
+    public const string Busy = "busy";
 }
 
 internal static class StewardCommandJson
@@ -105,8 +110,19 @@ internal interface IStewardCommandTarget
     /// <summary>The app messages are on (StewardAppMessages.Enabled): app_message is offered.</summary>
     bool AppMessagesSupported => false;
 
-    /// <summary>Sends the message to the Steward app of the car (false: no longer driven by guid, or not sendable).</summary>
-    bool SendAppMessage(int carId, ulong guid, string payload) => false;
+    /// <summary>Sends the message to the Steward app of the car.</summary>
+    StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) => StewardAppSendResult.Stale;
+}
+
+/// <summary>What became of an app message to a car.</summary>
+internal enum StewardAppSendResult
+{
+    /// <summary>The frames are queued for the client.</summary>
+    Sent,
+    /// <summary>The car is no longer driven by the guid (or the message cannot be sent).</summary>
+    Stale,
+    /// <summary>The client's outgoing queue has no room for the frames now: nothing was sent.</summary>
+    Busy
 }
 
 /// <summary>
@@ -243,7 +259,12 @@ internal sealed class StewardCommandExecutor
             case StewardCommandTypes.AppMessage:
                 if (string.IsNullOrEmpty(command.Payload) || command.Payload.Length > StewardAppMessages.MaxOutgoing || !StewardAppFrames.IsText(command.Payload))
                     return Error(StewardCommandErrors.Invalid, $"payload must have 1 to {StewardAppMessages.MaxOutgoing} printable ASCII characters");
-                return Acted(_target.SendAppMessage(carId, guid, command.Payload));
+                return _target.SendAppMessage(carId, guid, command.Payload) switch
+                {
+                    StewardAppSendResult.Sent => Ok(),
+                    StewardAppSendResult.Busy => Error(StewardCommandErrors.Busy, $"the outgoing queue of car {carId} is full, nothing was sent"),
+                    _ => Acted(false)
+                };
         }
 
         return Error(StewardCommandErrors.UnknownType, $"unknown command type \"{command.Type}\"");

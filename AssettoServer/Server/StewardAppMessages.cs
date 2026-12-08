@@ -217,6 +217,12 @@ internal sealed class StewardAppMessages
 {
     /// <summary>The largest message ACPitwall may send to an app (characters).</summary>
     internal const int MaxOutgoing = 64 * 1024;
+    /// <summary>
+    /// How full the client's outgoing queue (<see cref="ACTcpClient.OutgoingPacketCapacity"/> packets) may be with the
+    /// frames of a message: half of it, the other half stays for the game. The largest message (69 frames) fits into an
+    /// idle queue.
+    /// </summary>
+    internal const int MaxQueuedWithFrames = ACTcpClient.OutgoingPacketCapacity / 2;
 
     private readonly StewardEventQueue _queue;
     private readonly SessionManager? _sessionManager;
@@ -282,13 +288,26 @@ internal sealed class StewardAppMessages
     }
 
     /// <summary>Sends a message to the app of the client (the frames in order over TCP).</summary>
-    public bool Send(ACTcpClient client, string message)
-    {
-        if (!Enabled || Frames(message) is not { } frames)
-            return false;
+    public StewardAppSendResult Send(ACTcpClient client, string message) =>
+        Send(() => client.QueuedOutgoingPackets, frame => client.SendPacket(new StewardAppPacket { Frame = frame }), message);
 
-        foreach (var frame in frames)
-            client.SendPacket(new StewardAppPacket { Frame = frame });
-        return true;
+    /// <summary>
+    /// Sends the frames of a message if the client's outgoing queue (queued: the packets waiting in it) has room for all of
+    /// them within <see cref="MaxQueuedWithFrames"/>; otherwise nothing is sent and the result is
+    /// <see cref="StewardAppSendResult.Busy"/>. A full queue would disconnect the client, so app frames never take the
+    /// room the game's own packets need. Only the command channel sends, one command at a time.
+    /// </summary>
+    internal StewardAppSendResult Send(Func<int> queued, Action<string> send, string message)
+    {
+        if (!Enabled || message.Length > MaxOutgoing || !StewardAppFrames.IsText(message))
+            return StewardAppSendResult.Stale;
+
+        var parts = Math.Max(1, (message.Length + StewardAppFrames.MaxChunk - 1) / StewardAppFrames.MaxChunk);
+        if (queued() + parts > MaxQueuedWithFrames)
+            return StewardAppSendResult.Busy;
+
+        foreach (var frame in Frames(message)!)
+            send(frame);
+        return StewardAppSendResult.Sent;
     }
 }

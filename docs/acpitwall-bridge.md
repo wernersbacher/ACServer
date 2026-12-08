@@ -82,6 +82,7 @@ Every command but `broadcast` names the car by its session car id (`carId`, the 
 | `stale_car` | someone else drives the car |
 | `unsupported` | the server cannot do it (collisions need CSP 0.2.8) |
 | `failed` | the command failed while it ran |
+| `busy` | `app_message` only: the client's outgoing queue has no room for the frames now (a slow connection); nothing was sent, the client stays connected. Treat it like a failed send. |
 
 ## Server events
 
@@ -161,7 +162,7 @@ AssettoServer puts the frames of a car together (one message at a time per car, 
 
 ### ACPitwall to app: command `app_message`
 
-`{"id": "...", "type": "app_message", "carId": 3, "guid": "76561198000000001", "payload": "..."}` sends `payload` (1 to 65536 printable ASCII characters, else `invalid`) to the app of the car, addressed and checked like every command (`not_connected`, `stale_car`). The frames go in order over TCP; the result says that they were queued, not that an app read them.
+`{"id": "...", "type": "app_message", "carId": 3, "guid": "76561198000000001", "payload": "..."}` sends `payload` (1 to 65536 printable ASCII characters, else `invalid`) to the app of the car, addressed and checked like every command (`not_connected`, `stale_car`). The frames go in order over TCP; the result says that they were queued, not that an app read them. The client's outgoing TCP queue holds 256 packets and a client whose queue overflows is disconnected, so the frames of a message are queued only while the queue then holds at most 128 packets (the largest message, 69 frames, always fits into an idle queue); otherwise nothing is sent and the result is `busy`.
 
 ## Extending
 
