@@ -64,6 +64,13 @@ public class SessionManager : BackgroundLifecycleService
     public event EventHandler<SessionManager, SessionChangedEventArgs>? SessionChanged;
     internal event Action<string?>? SessionFinished;
     internal event Action<LapCompletedOutgoing>? LapRecorded;
+    /// <summary>Fires when one client is sent the current session again (a teleport to its pit box), with the reason (<see cref="StewardEventReasons"/>).</summary>
+    internal event Action<ACTcpClient, string>? CarSentToPits;
+    /// <summary>Fires when a car was reset on track (<see cref="EntryCar.TryResetPosition"/>), with where it was before.</summary>
+    internal event Action<EntryCar, System.Numerics.Vector3>? CarReset;
+
+    /// <summary>The number of the running session for the ACPitwall bridge (the session of POST /finish and of the server events).</summary>
+    internal int StewardSession => Volatile.Read(ref _sessionSequence);
 
     public SessionManager(ACServerConfiguration configuration,
         Func<SessionConfiguration, SessionState> sessionStateFactory,
@@ -443,7 +450,7 @@ public class SessionManager : BackgroundLifecycleService
         }
 
         _configuration.Server.DynamicTrack.TransferSession();
-        _sessionSequence++;
+        Interlocked.Increment(ref _sessionSequence);
         _lapEvents = 0;
         _resultFilename = null;
         _resultAnnounced = false;
@@ -532,13 +539,15 @@ public class SessionManager : BackgroundLifecycleService
         return loop ? (0, false) : null;
     }
 
-    public void SendCurrentSession(ACTcpClient? target = null)
+    /// <param name="reason">Why one target is sent the session again (it lands in its pit box), for ACPitwall's server events (<see cref="StewardEventReasons"/>).</param>
+    public void SendCurrentSession(ACTcpClient? target = null, string? reason = null)
     {
         lock (_sessionLock)
         {
             if (target != null)
             {
                 SendCurrentSessionTo(target);
+                CarSentToPits?.Invoke(target, reason ?? StewardEventReasons.Plugin);
                 return;
             }
 
@@ -549,6 +558,8 @@ public class SessionManager : BackgroundLifecycleService
             }
         }
     }
+
+    internal void NotifyCarReset(EntryCar car, System.Numerics.Vector3 before) => CarReset?.Invoke(car, before);
 
     private void SendCurrentSessionTo(ACTcpClient client)
     {

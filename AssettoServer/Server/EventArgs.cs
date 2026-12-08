@@ -145,3 +145,14 @@ public class CarListResponseSendingEventArgs : EventArgs
         Packet = packet;
     }
 }
+
+public class MandatoryPitChangedEventArgs : EventArgs
+{
+    /// <summary>True while the mandatory pit stop is still to do, false once the client reports it done.</summary>
+    public bool MandatoryPit { get; }
+
+    public MandatoryPitChangedEventArgs(bool mandatoryPit)
+    {
+        MandatoryPit = mandatoryPit;
+    }
+}

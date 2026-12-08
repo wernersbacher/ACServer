@@ -1,11 +1,10 @@
 # ACPitwall bridge, protocol 2
 
-The bridge connects AssettoServer to the ACPitwall instance that started it. Protocol 2 has two parts:
+The bridge connects AssettoServer to the ACPitwall instance that started it. Protocol 2 has three parts:
 
 - `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result (unchanged from protocol 1).
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
-
-`POST /events` is reserved for server events (AssettoServer to ACPitwall: tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets). Protocol 2 does not use it yet; see "Extending" below.
+- `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions), only the kinds ACPitwall asks for over the command channel.
 
 ## Start-up and security
 
@@ -39,7 +38,7 @@ POST /commands
 `results` are the results of the commands it ran since the last poll (empty at first), `capabilities` the command types this build runs. ACPitwall holds the request open for up to 20 seconds. As soon as it has commands it answers `200` with
 
 ```json
-{"commands": [{"id": "6f1c...", "type": "pit", "carId": 3, "guid": "76561198000000001"}], "events": []}
+{"commands": [{"id": "6f1c...", "type": "pit", "carId": 3, "guid": "76561198000000001"}], "events": ["tyre_compound"]}
 ```
 
 or `204` when the wait ended without one. AssettoServer runs the commands one after another and polls again at once with their results. It times a poll out after 35 seconds. On a network error or a 5xx answer it polls again after a pause (0.5 s, doubling up to 10 s) and hands the same results in again. On 409 it logs the protocol mismatch, on 401, 404 or 405 the refusal, and stops the channel for the run (`/finish` stays as it is).
@@ -81,12 +80,56 @@ Every command but `broadcast` names the car by its session car id (`carId`, the 
 | `unsupported` | the server cannot do it (collisions need CSP 0.2.8) |
 | `failed` | the command failed while it ran |
 
+## Server events
+
+AssettoServer sees things acServer's UDP plugin protocol does not report. It hands them to ACPitwall's Steward with `POST /events`, but only the kinds ACPitwall asks for, so neither side needs a new protocol version.
+
+### Negotiation
+
+Every poll of the command channel carries two more lists:
+
+```json
+POST /commands
+{"results": [], "capabilities": [...],
+ "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision"],
+ "events": ["tyre_compound", "jump_start"]}
+```
+
+`eventCapabilities` are the kinds this build reports, `events` the kinds it reports now (the last `events` ACPitwall named, empty at first). A `200` answer whose `events` field is present sets the kinds (only those in `eventCapabilities` count; an empty list stops them); a `204` or an answer without `events` keeps them. ACPitwall answers at once (`200`, maybe without commands) when the kinds it wants, narrowed to `eventCapabilities`, differ from `events`, so the first poll of a run sets them. An older ACPitwall never names any kind; an older AssettoServer sends neither list and is never asked for events.
+
+### POST /events
+
+```json
+POST /events
+{"events": [{"kind": "tyre_compound", "carId": 3, "guid": "76561198000000001", "session": 2, "sessionIndex": 1,
+             "serverTimeMs": 912345, "wallTimeMs": 1733670000000, "compound": "SM"}],
+ "dropped": 0}
+```
+
+Same headers as the other requests. ACPitwall answers `204` (also for events it ignores: unknown kinds, other sessions, cars without that driver), `400`/`413` for a body it cannot read, `401` and `409` as above.
+
+Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the driver, a string), `session` (the session number of `POST /finish`: ACPitwall drops events of another session), `sessionIndex` (index of the session in the configuration), `serverTimeMs` (milliseconds since the server started, monotonic) and `wallTimeMs` (Unix milliseconds). Events of cars without a connected driver are not sent.
+
+| kind | payload | when |
+| --- | --- | --- |
+| `tyre_compound` | `compound` (the tyre's short name as the game sends it) | the client changed its compound (also the first report after loading in). Fresh tyres of the same compound are not visible to the server. |
+| `mandatory_pit` | `mandatoryPit` (`true`: still to do, `false`: done) | the client reports the state of the game's mandatory pit stop (`PIT_WINDOW_START`/`END`) |
+| `jump_start` | none | the client reports a jump start penalty |
+| `sector_split` | `splitIndex`, `splitTimeMs`, `cuts` | the client completed a sector |
+| `car_reset` | `reason` (`reset`), `x`/`y`/`z` (where the car was) | the car was reset on track (CSP reset request or `/reset`) |
+| `pit_teleport` | `reason` (`admin`, `steward`, `fall`, `session_request`, `plugin`), `x`/`y`/`z` (where the car was) | the server sent the car the session again, which puts it into its pit box (`/pit`, ACPitwall's `pit`/`disqualify`, a fall through the world, a client in another session type, a plugin) |
+| `collision` | `otherCarId` (absent: the environment), `speedKmh`, `x`/`y`/`z` | a collision the client reported |
+
+### Delivery
+
+The events are queued without ever blocking the game loop: at most 1024 wait; when the queue is full the oldest is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `400` or `413` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
+
 ## Extending
 
 New features of protocol 2 must not break either side:
 
 - A new command type: AssettoServer lists it in `capabilities`; ACPitwall only sends types the build lists. An older build answers an unlisted type with `unknown_type`.
 - New fields: optional, ignored by the older side.
-- Server events (AssettoServer to ACPitwall): ACPitwall names the event kinds it wants in `events` of the poll answer; AssettoServer posts them to `POST /events` (same headers, a JSON body `{"events": [{"kind": ..., ...}]}`) only for the kinds named, so neither an older ACPitwall (no `events`) nor an older AssettoServer (ignores `events`) sees anything new.
+- A new server event kind: AssettoServer lists it in `eventCapabilities`; ACPitwall asks for it only if the build lists it.
 
 Only an incompatible change (a changed meaning of an existing field or answer) needs protocol 3, and with it a new `Protocol` constant, carrier image and ACPitwall release.

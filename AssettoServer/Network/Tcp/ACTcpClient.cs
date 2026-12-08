@@ -147,6 +147,11 @@ public class ACTcpClient : IClient
     public event EventHandler<ACTcpClient, EventArgs>? JumpStartPenalty;
 
     /// <summary>
+    /// Fires when a client reports the state of its mandatory pit stop (true: still to do, false: done)
+    /// </summary>
+    public event EventHandler<ACTcpClient, MandatoryPitChangedEventArgs>? MandatoryPitChanged;
+
+    /// <summary>
     /// Fires when a client has completed a lap
     /// </summary>
     public event EventHandler<ACTcpClient, LapCompletedEventArgs>? LapCompleted;
@@ -743,6 +748,7 @@ public class ACTcpClient : IClient
             MandatoryPit = mandatoryPitRequest.MandatoryPit,
             SessionId = SessionId
         });
+        MandatoryPitChanged?.Invoke(this, new MandatoryPitChangedEventArgs(mandatoryPitRequest.MandatoryPit));
     }
 
     private void OnVoteNextSession(PacketReader reader)

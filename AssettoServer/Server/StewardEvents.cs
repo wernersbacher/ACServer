@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace AssettoServer.Server;
+
+/// <summary>
+/// A server event for ACPitwall's Steward (docs/acpitwall-bridge.md, "Server events"): something AssettoServer saw that
+/// acServer's UDP plugin protocol does not report. Every event names the car (session car id), the SteamID of its driver,
+/// the bridge session (the session number of POST /finish), the index of the session in the configuration and when it
+/// happened (server time since the start, monotonic, and the wall clock). The payload fields depend on the kind.
+/// </summary>
+internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Session, int SessionIndex, long ServerTimeMs, long WallTimeMs)
+{
+    /// <summary>tyre_compound: the compound the car changed to (the tyre's short name, as the game sends it).</summary>
+    public string? Compound { get; init; }
+    /// <summary>mandatory_pit: true while the mandatory pit stop is still to do, false once the game reports it done.</summary>
+    public bool? MandatoryPit { get; init; }
+    /// <summary>sector_split: index of the split, its time and the cuts in it.</summary>
+    public int? SplitIndex { get; init; }
+    public long? SplitTimeMs { get; init; }
+    public int? Cuts { get; init; }
+    /// <summary>car_reset and pit_teleport: why (<see cref="StewardEventReasons"/>).</summary>
+    public string? Reason { get; init; }
+    /// <summary>collision: the other car (null: the environment) and the relative speed.</summary>
+    public int? OtherCarId { get; init; }
+    public float? SpeedKmh { get; init; }
+    /// <summary>World position of the car: where it was before a reset or teleport, where a collision happened.</summary>
+    public float? X { get; init; }
+    public float? Y { get; init; }
+    public float? Z { get; init; }
+
+    public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
+}
+
+internal static class StewardEventKinds
+{
+    public const string TyreCompound = "tyre_compound";
+    public const string MandatoryPit = "mandatory_pit";
+    public const string JumpStart = "jump_start";
+    public const string SectorSplit = "sector_split";
+    public const string CarReset = "car_reset";
+    public const string PitTeleport = "pit_teleport";
+    public const string Collision = "collision";
+
+    /// <summary>What this build reports, sent with every poll (eventCapabilities) so ACPitwall asks only for these.</summary>
+    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision];
+}
+
+internal static class StewardEventReasons
+{
+    /// <summary>car_reset: the driver reset the car (CSP reset request or the /reset chat command).</summary>
+    public const string Reset = "reset";
+    /// <summary>pit_teleport: an admin's /pit.</summary>
+    public const string Admin = "admin";
+    /// <summary>pit_teleport: ACPitwall's command (pit, disqualify).</summary>
+    public const string Steward = "steward";
+    /// <summary>pit_teleport: the car fell through the world.</summary>
+    public const string Fall = "fall";
+    /// <summary>pit_teleport: the client asked for another session type than the server runs.</summary>
+    public const string SessionRequest = "session_request";
+    /// <summary>pit_teleport: a plugin (e.g. auto moderation).</summary>
+    public const string Plugin = "plugin";
+}
+
+/// <summary>
+/// The events waiting for <see cref="StewardEventStream"/>. Adding never blocks and never fails: an event of a kind
+/// ACPitwall did not ask for is dropped silently, and when the queue is full the oldest event is dropped and counted
+/// (handed to ACPitwall with the next batch). Safe for concurrent use; the game loop only ever calls <see cref="Add"/>.
+/// </summary>
+internal sealed class StewardEventQueue
+{
+    internal const int DefaultCapacity = 1024;
+
+    private readonly Lock _lock = new();
+    private readonly Queue<StewardEvent> _events = new();
+    private readonly int _capacity;
+    private volatile HashSet<string> _wanted = new(StringComparer.Ordinal);
+    private TaskCompletionSource _signal = NewSignal();
+    private int _dropped;
+
+    public StewardEventQueue(int capacity = DefaultCapacity)
+    {
+        _capacity = Math.Max(1, capacity);
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>The kinds ACPitwall asked for, in the order of <see cref="StewardEventKinds.All"/>.</summary>
+    public IReadOnlyList<string> Wanted
+    {
+        get
+        {
+            var wanted = _wanted;
+            return StewardEventKinds.All.Where(wanted.Contains).ToArray();
+        }
+    }
+
+    public bool IsWanted(string kind) => _wanted.Contains(kind);
+
+    /// <summary>
+    /// Sets the kinds ACPitwall asks for (the "events" of a poll answer); kinds this build does not know are ignored.
+    /// Queued events of kinds no longer wanted are dropped (not counted).
+    /// </summary>
+    public void SetWanted(IEnumerable<string> kinds)
+    {
+        var wanted = new HashSet<string>(kinds.Where(StewardEventKinds.All.Contains), StringComparer.Ordinal);
+        lock (_lock)
+        {
+            _wanted = wanted;
+            if (_events.Count == 0)
+                return;
+            var kept = _events.Where(e => wanted.Contains(e.Kind)).ToArray();
+            _events.Clear();
+            foreach (var evt in kept)
+                _events.Enqueue(evt);
+        }
+    }
+
+    /// <summary>Queues the event if ACPitwall wants its kind; returns whether it was queued.</summary>
+    public bool Add(StewardEvent evt)
+    {
+        if (!_wanted.Contains(evt.Kind))
+            return false;
+
+        TaskCompletionSource signal;
+        lock (_lock)
+        {
+            if (_events.Count >= _capacity)
+            {
+                _events.Dequeue();
+                _dropped++;
+            }
+            _events.Enqueue(evt);
+            signal = _signal;
+        }
+        signal.TrySetResult();
+        return true;
+    }
+
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+                return _events.Count;
+        }
+    }
+
+    /// <summary>Completes when an event is queued (at once if one is waiting).</summary>
+    public Task WaitAsync(CancellationToken cancellationToken)
+    {
+        lock (_lock)
+        {
+            if (_events.Count > 0)
+                return Task.CompletedTask;
+            if (_signal.Task.IsCompleted)
+                _signal = NewSignal();
+            return _signal.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>Takes up to max events, oldest first, and the number dropped since the last take.</summary>
+    public (StewardEvent[] Events, int Dropped) Take(int max)
+    {
+        lock (_lock)
+        {
+            var count = Math.Min(max, _events.Count);
+            var events = new StewardEvent[count];
+            for (var i = 0; i < count; i++)
+                events[i] = _events.Dequeue();
+            var dropped = _dropped;
+            _dropped = 0;
+            return (events, dropped);
+        }
+    }
+
+    /// <summary>Stops the events for the run (ACPitwall refused them): nothing is wanted or queued any more.</summary>
+    public void Stop()
+    {
+        lock (_lock)
+        {
+            _wanted = new HashSet<string>(StringComparer.Ordinal);
+            _events.Clear();
+            _dropped = 0;
+        }
+    }
+}

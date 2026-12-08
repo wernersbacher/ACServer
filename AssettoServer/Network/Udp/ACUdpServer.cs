@@ -151,7 +151,7 @@ public class ACUdpServer : BackgroundService
                 if (packetId == ACServerProtocol.SessionRequest)
                 {
                     if (_sessionManager.CurrentSession.Configuration.Type != packetReader.Read<SessionType>())
-                        _sessionManager.SendCurrentSession(client);
+                        _sessionManager.SendCurrentSession(client, StewardEventReasons.SessionRequest);
                 }
                 else if (packetId == ACServerProtocol.PositionUpdate)
                 {

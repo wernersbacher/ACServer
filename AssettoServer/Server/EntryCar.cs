@@ -237,7 +237,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         {
             LastFallCheckTime = _sessionManager.ServerTimeMilliseconds;
             if(Client != null)
-                _sessionManager.SendCurrentSession(Client);
+                _sessionManager.SendCurrentSession(Client, StewardEventReasons.Fall);
         }
 
         /*if (!AiControlled && Status.StatusFlag != positionUpdate.StatusFlag)
@@ -411,7 +411,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
                 && _sessionManager.CurrentSession.EndTimeMilliseconds > 0))
             return false;
 
-        var (splinePointId, _) = _spline.WorldToSpline(Status.Position);
+        var before = Status.Position;
+        var (splinePointId, _) = _spline.WorldToSpline(before);
 
         var splinePoint = _spline.Points[splinePointId];
         
@@ -434,6 +435,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         });
     
         Logger.Information("Reset position for {Player} ({SessionId})",Client?.Name, Client?.SessionId);
+        _sessionManager.NotifyCarReset(this, before);
         return true;
     }
 }

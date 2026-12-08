@@ -16,8 +16,8 @@ namespace AssettoServer.Server;
 
 /// <summary>
 /// The bridge to ACPitwall (docs/acpitwall-bridge.md). AssettoServer opens every connection: POST /finish at the end of a
-/// session and the command channel POST /commands (long poll), both on ACPitwall's loopback listener and authenticated with
-/// the per-run token. AssettoServer listens on nothing for it.
+/// session, the command channel POST /commands (long poll) and the server events POST /events, all on ACPitwall's
+/// loopback listener and authenticated with the per-run token. AssettoServer listens on nothing for it.
 /// </summary>
 public sealed class StewardAdjudicationBridge : IDisposable
 {
@@ -31,9 +31,12 @@ public sealed class StewardAdjudicationBridge : IDisposable
     /// <summary>How long a poll of the command channel may take: ACPitwall holds it open up to 20 s, plus the network.</summary>
     internal static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(35);
     private static readonly TimeSpan FinishTimeout = TimeSpan.FromSeconds(8);
+    /// <summary>How long a POST /events may take (ACPitwall answers at once).</summary>
+    internal static readonly TimeSpan EventsTimeout = TimeSpan.FromSeconds(10);
 
     private readonly Uri? _endpoint;
     private readonly Uri? _commands;
+    private readonly Uri? _events;
     private readonly string? _token;
     private readonly HttpClient? _http;
 
@@ -60,6 +63,7 @@ public sealed class StewardAdjudicationBridge : IDisposable
         _endpoint = address;
         // the command channel lives next to /finish on ACPitwall's listener
         _commands = new Uri(address, "commands");
+        _events = new Uri(address, "events");
         _token = token;
         _http = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
         {
@@ -120,8 +124,10 @@ public sealed class StewardAdjudicationBridge : IDisposable
     /// One poll of the command channel: hands ACPitwall the results of the commands executed since the last poll and
     /// returns the commands it queued meanwhile. ACPitwall holds the request open until it has a command or its wait ends.
     /// </summary>
+    /// <param name="eventCapabilities">The server event kinds this build reports.</param>
+    /// <param name="events">The server event kinds it reports now (the last "events" ACPitwall named).</param>
     internal async Task<StewardPoll> PollCommandsAsync(IReadOnlyList<StewardCommandResult> results, IReadOnlyList<string> capabilities,
-        CancellationToken stoppingToken)
+        CancellationToken stoppingToken, IReadOnlyList<string>? eventCapabilities = null, IReadOnlyList<string>? events = null)
     {
         if (_http == null)
             return new StewardPoll(StewardPollStatus.Disabled, []);
@@ -130,7 +136,8 @@ public sealed class StewardAdjudicationBridge : IDisposable
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, _commands)
             {
-                Content = JsonContent.Create(new StewardPollRequest(results, capabilities), options: StewardCommandJson.Options)
+                Content = JsonContent.Create(new StewardPollRequest(results, capabilities, eventCapabilities ?? StewardEventKinds.All, events ?? []),
+                    options: StewardCommandJson.Options)
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
             request.Headers.Add(ProtocolHeader, Protocol);
@@ -153,7 +160,7 @@ public sealed class StewardAdjudicationBridge : IDisposable
 
             var body = await response.Content.ReadFromJsonAsync<StewardPollResponse>(StewardCommandJson.Options, timeout.Token);
             return new StewardPoll(StewardPollStatus.Ok, body?.Commands?.OfType<StewardCommand>().ToArray() ?? [],
-                Events: body?.Events ?? []);
+                Events: body?.Events);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -166,11 +173,58 @@ public sealed class StewardAdjudicationBridge : IDisposable
         }
     }
 
+    /// <summary>
+    /// Hands a batch of server events to ACPitwall (POST /events). dropped is the number of events the queue dropped since
+    /// the last batch went out.
+    /// </summary>
+    internal async Task<StewardEventsStatus> PostEventsAsync(IReadOnlyList<StewardEvent> events, int dropped, CancellationToken stoppingToken)
+    {
+        if (_http == null)
+            return new StewardEventsStatus(StewardPollStatus.Disabled);
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, _events)
+            {
+                Content = JsonContent.Create(new StewardEventsRequest(events, dropped), options: StewardCommandJson.Options)
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            request.Headers.Add(ProtocolHeader, Protocol);
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeout.CancelAfter(EventsTimeout);
+            using var response = await _http.SendAsync(request, timeout.Token);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.Conflict => new StewardEventsStatus(StewardPollStatus.ProtocolMismatch, (int)response.StatusCode),
+                HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed =>
+                    new StewardEventsStatus(StewardPollStatus.Refused, (int)response.StatusCode),
+                // a batch ACPitwall cannot read would fail again: dropped, not retried
+                HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge =>
+                    new StewardEventsStatus(StewardPollStatus.Rejected, (int)response.StatusCode),
+                _ when response.IsSuccessStatusCode => new StewardEventsStatus(StewardPollStatus.Ok, (int)response.StatusCode),
+                _ => new StewardEventsStatus(StewardPollStatus.Failed, (int)response.StatusCode)
+            };
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return new StewardEventsStatus(StewardPollStatus.Disabled);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or NotSupportedException)
+        {
+            Log.Debug("ACPitwall server events failed: {Error}", ex.GetType().Name);
+            return new StewardEventsStatus(StewardPollStatus.Failed);
+        }
+    }
+
     public void Dispose() => _http?.Dispose();
 
     private sealed record StewardFinalizationRequest(int Session, string Type, int LapEvents);
 
-    private sealed record StewardPollRequest(IReadOnlyList<StewardCommandResult> Results, IReadOnlyList<string> Capabilities);
+    private sealed record StewardPollRequest(IReadOnlyList<StewardCommandResult> Results, IReadOnlyList<string> Capabilities,
+        IReadOnlyList<string> EventCapabilities, IReadOnlyList<string> Events);
+
+    private sealed record StewardEventsRequest(IReadOnlyList<StewardEvent> Events, int Dropped);
 
     private sealed record StewardPollResponse(StewardCommand?[]? Commands, string[]? Events);
 }
@@ -187,11 +241,15 @@ internal enum StewardPollStatus
     /// <summary>ACPitwall speaks another protocol (HTTP 409): the channel stops.</summary>
     ProtocolMismatch,
     /// <summary>ACPitwall refused the channel (HTTP 401, 404, 405): the channel stops.</summary>
-    Refused
+    Refused,
+    /// <summary>ACPitwall could not read a batch of events (HTTP 400, 413): the batch is dropped, not retried.</summary>
+    Rejected
 }
 
+internal sealed record StewardEventsStatus(StewardPollStatus Status, int HttpStatus = 0);
+
 /// <param name="Events">
-/// The server events ACPitwall asks for. Reserved for the event stream (POST /events, bead 0fqp.5): AssettoServer sends
-/// only the kinds named here; an ACPitwall without events names none.
+/// The server event kinds ACPitwall asks for (POST /events): AssettoServer sends only the kinds named here. Null when the
+/// answer named none (204, or an ACPitwall without events): the kinds stay as they are.
 /// </param>
 internal sealed record StewardPoll(StewardPollStatus Status, StewardCommand[] Commands, int HttpStatus = 0, string[]? Events = null);

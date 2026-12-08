@@ -100,7 +100,7 @@ public class AdminModule : ACModuleBase
     [Command("pit")]
     public void TeleportToPits([Remainder] ACTcpClient player)
     {
-        _sessionManager.SendCurrentSession(player);
+        _sessionManager.SendCurrentSession(player, StewardEventReasons.Admin);
         player.SendChatMessage("You have been teleported to the pits.");
 
         if (player.SessionId != Client?.SessionId)

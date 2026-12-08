@@ -11,6 +11,8 @@ namespace AssettoServer.Server;
 /// The command channel of the ACPitwall bridge (docs/acpitwall-bridge.md): polls ACPitwall for commands, runs them one by
 /// one and hands the results in with the next poll. Runs only while the bridge is enabled. A protocol mismatch (409) or a
 /// refusal (401, 404, 405) stops the channel for the run; network errors are retried with a growing pause.
+/// Every poll also negotiates the server events: it names the kinds this build reports and those it reports now, and an
+/// answer naming "events" sets the kinds ACPitwall wants (<see cref="StewardEventQueue.SetWanted"/>).
 /// </summary>
 internal sealed class StewardCommandChannel : BackgroundService
 {
@@ -19,18 +21,21 @@ internal sealed class StewardCommandChannel : BackgroundService
 
     private readonly StewardAdjudicationBridge _bridge;
     private readonly StewardCommandExecutor _executor;
+    private readonly StewardEventQueue _events;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
-    public StewardCommandChannel(StewardAdjudicationBridge bridge, IStewardCommandTarget target)
-        : this(bridge, new StewardCommandExecutor(target), Task.Delay)
+    public StewardCommandChannel(StewardAdjudicationBridge bridge, IStewardCommandTarget target, StewardEventQueue events)
+        : this(bridge, new StewardCommandExecutor(target), Task.Delay, events)
     {
     }
 
-    internal StewardCommandChannel(StewardAdjudicationBridge bridge, StewardCommandExecutor executor, Func<TimeSpan, CancellationToken, Task> delay)
+    internal StewardCommandChannel(StewardAdjudicationBridge bridge, StewardCommandExecutor executor, Func<TimeSpan, CancellationToken, Task> delay,
+        StewardEventQueue? events = null)
     {
         _bridge = bridge;
         _executor = executor;
         _delay = delay;
+        _events = events ?? new StewardEventQueue();
     }
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
@@ -43,7 +48,7 @@ internal sealed class StewardCommandChannel : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.All, stoppingToken);
+            var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.All, stoppingToken, StewardEventKinds.All, _events.Wanted);
             switch (poll.Status)
             {
                 case StewardPollStatus.Disabled:
@@ -70,6 +75,12 @@ internal sealed class StewardCommandChannel : BackgroundService
             }
 
             retryDelay = MinRetryDelay;
+            if (poll.Events != null)
+            {
+                _events.SetWanted(poll.Events);
+                Log.Debug("ACPitwall asks for the server events {Events}", string.Join(", ", _events.Wanted));
+            }
+
             results = [];
             foreach (var command in poll.Commands)
                 results.Add(await _executor.ExecuteAsync(command));

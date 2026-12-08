@@ -90,6 +90,10 @@ public class Startup
         // the command channel of the ACPitwall bridge (does nothing unless the bridge is enabled)
         builder.RegisterType<ServerStewardCommandTarget>().As<IStewardCommandTarget>().SingleInstance();
         builder.RegisterType<StewardCommandChannel>().AsSelf().As<IHostedService>().SingleInstance();
+        // the server events for ACPitwall's Steward (only the kinds ACPitwall asks for over the command channel)
+        builder.RegisterType<StewardEventQueue>().AsSelf().SingleInstance();
+        builder.RegisterType<ServerStewardEventSource>().AsSelf().SingleInstance().AutoActivate();
+        builder.RegisterType<StewardEventStream>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<GeoParamsManager>().AsSelf().As<IHostedService>().SingleInstance();
         
         // Do this last so we don't register before a plugin fails to start

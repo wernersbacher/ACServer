@@ -38,7 +38,7 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
     {
         if (Client(carId, guid) is not { } client)
             return false;
-        _sessionManager.SendCurrentSession(client);
+        _sessionManager.SendCurrentSession(client, StewardEventReasons.Steward);
         return true;
     }
 
