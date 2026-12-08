@@ -77,8 +77,14 @@ public static class Program
         SetupMetrics();
         DetectContentManager();
         
-        var options = Parser.Default.ParseArguments<Options>(args).Value;
-        if (options == null) return;
+        var parsed = Parser.Default.ParseArguments<Options>(args);
+        var options = parsed.Value;
+        if (options == null)
+        {
+            if (parsed.Errors.Any(e => e.Tag is not (ErrorType.HelpRequestedError or ErrorType.VersionRequestedError)))
+                Environment.ExitCode = 2;
+            return;
+        }
 
         _loadPluginsFromWorkdir = options.LoadPluginsFromWorkdir;
         _generatePluginConfigs = options.GenerateConfigs;

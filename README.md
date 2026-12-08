@@ -16,6 +16,8 @@ AssettoServer saves completed sessions as Kunos-compatible JSON under `results/`
 
 ACPitwall can opt in per server slot or Race Node and launch AssettoServer with `ACPITWALL_STEWARD_URL` and `ACPITWALL_STEWARD_TOKEN`. The URL must be an HTTP loopback address. ACPitwall also sets `ACPITWALL_STEWARD_PROTOCOL` to the bridge protocol it speaks (currently `1`): if it is missing or differs from the one this build supports, AssettoServer refuses to start. Every finalization request carries the header `X-ACPitwall-Steward-Protocol`; ACPitwall answers a mismatch with HTTP 409, and AssettoServer then publishes the result without Steward decisions and logs an error. The two variables enable the legacy UDP interface for that process. AssettoServer waits for ACPitwall's decisions before sending the final classification. Exported results keep driven times and penalties separate.
 
+A fatal error ends AssettoServer with a non-zero exit code: 78 (EX_CONFIG) for configuration errors, 1 for anything else, 2 for invalid command line arguments.
+
 If the Steward bridge is unavailable at the finish, AssettoServer publishes the driven result for ACPitwall to review. Automatic reverse-grid races in this mode require an adjudicated result file.
 
 ## Getting help

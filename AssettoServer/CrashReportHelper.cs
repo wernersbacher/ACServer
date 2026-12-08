@@ -4,10 +4,13 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AssettoServer.Server.Configuration;
+using IniParser.Exceptions;
 using Scriban;
 using Serilog;
+using YamlDotNet.Core;
 
 namespace AssettoServer;
 
@@ -20,8 +23,14 @@ public static partial class CrashReportHelper
         public required string Content { get; init; }
     }
 
+    // Exit codes after a fatal error, so supervisors (ACPitwall, systemd, Docker) see the failure.
+    // Configuration errors use EX_CONFIG like upstream (2160fd3), everything else 1.
+    public const int FatalExitCode = 1;
+    public const int ConfigurationErrorExitCode = 78;
+
     public static void HandleFatalException(Exception ex)
     {
+        Environment.ExitCode = ExitCodeFor(ex);
         Log.Fatal(ex, "Fatal exception occurred");
         string? crashReportPath = null;
 
@@ -42,6 +51,18 @@ public static partial class CrashReportHelper
         ExceptionHelper.PrintExceptionHelp(ex, Program.IsContentManager, crashReportPath);
     }
     
+    internal static int ExitCodeFor(Exception ex) => IsConfigurationError(ex) ? ConfigurationErrorExitCode : FatalExitCode;
+
+    private static bool IsConfigurationError(Exception ex)
+    {
+        return ex switch
+        {
+            ConfigurationException or ConfigurationParsingException or ParsingException or YamlException or JsonException => true,
+            AggregateException aggregateException => aggregateException.InnerExceptions.Any(IsConfigurationError),
+            _ => ex.InnerException != null && IsConfigurationError(ex.InnerException)
+        };
+    }
+
     public static string GenerateCrashReport(ConfigurationLocations locations, Exception exception)
     {
         Template template;

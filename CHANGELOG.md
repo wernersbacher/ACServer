@@ -9,3 +9,4 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
   2026-10-16, after `v0.0.55-pre44`)
 - ACPitwall Steward bridge: race results are published with the Steward's penalties and cut decisions (bridge protocol 1)
 - Race sessions and reverse-grid standings fixed
+- Fatal startup errors exit with a non-zero code (78 for configuration errors, else 1)
