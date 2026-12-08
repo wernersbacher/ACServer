@@ -87,6 +87,9 @@ public class Startup
         builder.Register<IHostedService>(ctx => ctx.Resolve<EntryCarManager>()).SingleInstance();
         builder.RegisterType<ChecksumManager>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<SessionManager>().AsSelf().As<IHostedService>().SingleInstance();
+        // the command channel of the ACPitwall bridge (does nothing unless the bridge is enabled)
+        builder.RegisterType<ServerStewardCommandTarget>().As<IStewardCommandTarget>().SingleInstance();
+        builder.RegisterType<StewardCommandChannel>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<GeoParamsManager>().AsSelf().As<IHostedService>().SingleInstance();
         
         // Do this last so we don't register before a plugin fails to start

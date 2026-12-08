@@ -17,7 +17,7 @@ ARG WITH_CA
 # no matter which tags the build context has (see README, "the consuming application distribution").
 ARG VERSION=0.0.0-dev
 # Steward bridge protocol (StewardAdjudicationBridge.Protocol); passed in for the label, the build checks it.
-ARG PROTOCOL=1
+ARG PROTOCOL=2
 
 WORKDIR /src
 COPY . ./
@@ -40,7 +40,7 @@ RUN --mount=type=secret,id=ca_cert,required=false --mount=type=tmpfs,target=/tmp
 FROM busybox:1.37.0-musl
 ARG VERSION=0.0.0-dev
 ARG REVISION=unknown
-ARG PROTOCOL=1
+ARG PROTOCOL=2
 
 LABEL org.opencontainers.image.title="AssettoServer carrier image" \
       org.opencontainers.image.description="AssettoServer build of this distribution; seeds itself into /target" \

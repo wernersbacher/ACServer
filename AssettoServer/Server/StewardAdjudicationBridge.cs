@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -12,13 +14,26 @@ using Serilog;
 
 namespace AssettoServer.Server;
 
+/// <summary>
+/// The bridge to ACPitwall (docs/acpitwall-bridge.md). AssettoServer opens every connection: POST /finish at the end of a
+/// session and the command channel POST /commands (long poll), both on ACPitwall's loopback listener and authenticated with
+/// the per-run token. AssettoServer listens on nothing for it.
+/// </summary>
 public sealed class StewardAdjudicationBridge : IDisposable
 {
-    /// <summary>Version of the /finish protocol this build speaks; ACPitwall passes its own in ACPITWALL_STEWARD_PROTOCOL.</summary>
-    internal const string Protocol = "1";
+    /// <summary>
+    /// Version of the bridge protocol this build speaks (POST /finish and the command channel POST /commands); ACPitwall
+    /// passes its own in ACPITWALL_STEWARD_PROTOCOL.
+    /// </summary>
+    internal const string Protocol = "2";
     internal const string ProtocolHeader = "X-ACPitwall-Steward-Protocol";
 
+    /// <summary>How long a poll of the command channel may take: ACPitwall holds it open up to 20 s, plus the network.</summary>
+    internal static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(35);
+    private static readonly TimeSpan FinishTimeout = TimeSpan.FromSeconds(8);
+
     private readonly Uri? _endpoint;
+    private readonly Uri? _commands;
     private readonly string? _token;
     private readonly HttpClient? _http;
 
@@ -43,10 +58,13 @@ public sealed class StewardAdjudicationBridge : IDisposable
         }
 
         _endpoint = address;
+        // the command channel lives next to /finish on ACPitwall's listener
+        _commands = new Uri(address, "commands");
         _token = token;
         _http = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
         {
-            Timeout = TimeSpan.FromSeconds(8),
+            // per request: FinishTimeout, PollTimeout
+            Timeout = Timeout.InfiniteTimeSpan,
             MaxResponseContentBufferSize = 4 * 1024 * 1024
         };
     }
@@ -70,7 +88,9 @@ public sealed class StewardAdjudicationBridge : IDisposable
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
             request.Headers.Add(ProtocolHeader, Protocol);
 
-            using var response = await _http.SendAsync(request, stoppingToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeout.CancelAfter(FinishTimeout);
+            using var response = await _http.SendAsync(request, timeout.Token);
             if (response.StatusCode == HttpStatusCode.Conflict)
             {
                 Log.Error("ACPitwall refused stewardship finalization for session {Session}: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Results are published without Steward decisions; update AssettoServer or ACPitwall so their protocols match", session, Protocol);
@@ -83,7 +103,7 @@ public sealed class StewardAdjudicationBridge : IDisposable
                 return null;
             }
 
-            return await response.Content.ReadFromJsonAsync<StewardDecisions>(stoppingToken);
+            return await response.Content.ReadFromJsonAsync<StewardDecisions>(timeout.Token);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -96,9 +116,82 @@ public sealed class StewardAdjudicationBridge : IDisposable
         }
     }
 
+    /// <summary>
+    /// One poll of the command channel: hands ACPitwall the results of the commands executed since the last poll and
+    /// returns the commands it queued meanwhile. ACPitwall holds the request open until it has a command or its wait ends.
+    /// </summary>
+    internal async Task<StewardPoll> PollCommandsAsync(IReadOnlyList<StewardCommandResult> results, IReadOnlyList<string> capabilities,
+        CancellationToken stoppingToken)
+    {
+        if (_http == null)
+            return new StewardPoll(StewardPollStatus.Disabled, []);
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, _commands)
+            {
+                Content = JsonContent.Create(new StewardPollRequest(results, capabilities), options: StewardCommandJson.Options)
+            };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            request.Headers.Add(ProtocolHeader, Protocol);
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            timeout.CancelAfter(PollTimeout);
+            using var response = await _http.SendAsync(request, timeout.Token);
+            switch (response.StatusCode)
+            {
+                case HttpStatusCode.NoContent:
+                    return new StewardPoll(StewardPollStatus.Ok, []);
+                case HttpStatusCode.Conflict:
+                    return new StewardPoll(StewardPollStatus.ProtocolMismatch, [], (int)response.StatusCode);
+                case HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed:
+                    return new StewardPoll(StewardPollStatus.Refused, [], (int)response.StatusCode);
+            }
+
+            if (!response.IsSuccessStatusCode)
+                return new StewardPoll(StewardPollStatus.Failed, [], (int)response.StatusCode);
+
+            var body = await response.Content.ReadFromJsonAsync<StewardPollResponse>(StewardCommandJson.Options, timeout.Token);
+            return new StewardPoll(StewardPollStatus.Ok, body?.Commands?.OfType<StewardCommand>().ToArray() ?? [],
+                Events: body?.Events ?? []);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return new StewardPoll(StewardPollStatus.Disabled, []);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or NotSupportedException)
+        {
+            Log.Debug("ACPitwall command channel poll failed: {Error}", ex.GetType().Name);
+            return new StewardPoll(StewardPollStatus.Failed, []);
+        }
+    }
+
     public void Dispose() => _http?.Dispose();
 
     private sealed record StewardFinalizationRequest(int Session, string Type, int LapEvents);
+
+    private sealed record StewardPollRequest(IReadOnlyList<StewardCommandResult> Results, IReadOnlyList<string> Capabilities);
+
+    private sealed record StewardPollResponse(StewardCommand?[]? Commands, string[]? Events);
 }
 
 internal sealed record StewardDecisions(StewardPenalty[]? Penalties, StewardLapDecision[]? Laps);
+
+internal enum StewardPollStatus
+{
+    /// <summary>The bridge is off or the server is stopping.</summary>
+    Disabled,
+    Ok,
+    /// <summary>The network or ACPitwall failed: poll again after a pause.</summary>
+    Failed,
+    /// <summary>ACPitwall speaks another protocol (HTTP 409): the channel stops.</summary>
+    ProtocolMismatch,
+    /// <summary>ACPitwall refused the channel (HTTP 401, 404, 405): the channel stops.</summary>
+    Refused
+}
+
+/// <param name="Events">
+/// The server events ACPitwall asks for. Reserved for the event stream (POST /events, bead 0fqp.5): AssettoServer sends
+/// only the kinds named here; an ACPitwall without events names none.
+/// </param>
+internal sealed record StewardPoll(StewardPollStatus Status, StewardCommand[] Commands, int HttpStatus = 0, string[]? Events = null);

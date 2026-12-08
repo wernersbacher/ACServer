@@ -14,7 +14,9 @@ public enum CollisionDisableReason
     /// <summary>Temporarily set after a car reset.</summary>
     CarReset = 1 << 1,
     /// <summary>Set while the player's connection is too bad to race safely against.</summary>
-    ConnectionGhost = 1 << 2
+    ConnectionGhost = 1 << 2,
+    /// <summary>Set by ACPitwall through the bridge command channel (collisions command, disqualification); cleared when the driver leaves.</summary>
+    Steward = 1 << 3
 }
 
 /// <summary>

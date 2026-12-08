@@ -12,12 +12,12 @@ public class StewardAdjudicationBridgeTests
     [Test]
     public async Task SendsSessionAndLapFenceAndReceivesStewardDecisions()
     {
-        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token", "1",
+        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token", "2",
             new CallbackHandler(async request =>
             {
                 Assert.That(request.Method, Is.EqualTo(HttpMethod.Post));
                 Assert.That(request.Headers.Authorization?.ToString(), Is.EqualTo("Bearer test-token"));
-                Assert.That(request.Headers.GetValues("X-ACPitwall-Steward-Protocol").Single(), Is.EqualTo("1"));
+                Assert.That(request.Headers.GetValues("X-ACPitwall-Steward-Protocol").Single(), Is.EqualTo("2"));
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
                 Assert.That(body.RootElement.GetProperty("session").GetInt32(), Is.EqualTo(4));
                 Assert.That(body.RootElement.GetProperty("type").GetString(), Is.EqualTo("race"));
@@ -40,7 +40,7 @@ public class StewardAdjudicationBridgeTests
     [Test]
     public async Task RefusedFinalizationAllowsTheLegacyResultPath()
     {
-        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token", "1",
+        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token", "2",
             new CallbackHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict))));
 
         Assert.That(await bridge.FinalizeAsync(4, SessionType.Race, 6, CancellationToken.None), Is.Null);
@@ -50,12 +50,13 @@ public class StewardAdjudicationBridgeTests
     [TestCase("http://127.0.0.1:8082/finalize", null)]
     public void RequiresALocalAuthenticatedSteward(string endpoint, string? token)
     {
-        Assert.That(() => new StewardAdjudicationBridge(endpoint, token, "1"), Throws.TypeOf<ConfigurationException>());
+        Assert.That(() => new StewardAdjudicationBridge(endpoint, token, "2"), Throws.TypeOf<ConfigurationException>());
     }
 
     [TestCase(null)]
     [TestCase("")]
-    [TestCase("2")]
+    [TestCase("1")]
+    [TestCase("3")]
     public void RefusesToStartWithAnotherBridgeProtocol(string? protocol)
     {
         Assert.That(() => new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token", protocol),
@@ -65,7 +66,7 @@ public class StewardAdjudicationBridgeTests
     [Test]
     public void StaysDisabledWithoutStewardRegardlessOfProtocol()
     {
-        using var bridge = new StewardAdjudicationBridge(null, null, "2");
+        using var bridge = new StewardAdjudicationBridge(null, null, "1");
         Assert.That(bridge.IsEnabled, Is.False);
     }
 

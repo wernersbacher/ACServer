@@ -1,0 +1,264 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Threading.Tasks;
+using Serilog;
+
+namespace AssettoServer.Server;
+
+/// <summary>
+/// A live command of ACPitwall (docs/acpitwall-bridge.md). Every command but "broadcast" names a car by its session car id
+/// and the SteamID of the driver ACPitwall means; a car driven by someone else by now refuses it ("stale_car").
+/// </summary>
+/// <param name="Id">ACPitwall's idempotency key: a command whose id was seen is answered with the first result, not run again.</param>
+/// <param name="Guid">SteamID64 as a string (JSON numbers lose precision above 2^53).</param>
+internal sealed record StewardCommand(
+    string? Id,
+    string? Type,
+    int? CarId = null,
+    string? Guid = null,
+    float? BallastKg = null,
+    int? Restrictor = null,
+    bool? Collisions = null,
+    string? Message = null,
+    string? Reason = null,
+    bool Kick = false);
+
+/// <param name="Error">One of <see cref="StewardCommandErrors"/>, null when Ok.</param>
+/// <param name="Detail">English text for logs and admins.</param>
+internal sealed record StewardCommandResult(string Id, bool Ok, string? Error = null, string? Detail = null);
+
+internal static class StewardCommandTypes
+{
+    public const string Pit = "pit";
+    public const string Disqualify = "disqualify";
+    public const string Ballast = "ballast";
+    public const string Message = "message";
+    public const string Broadcast = "broadcast";
+    public const string Collisions = "collisions";
+    public const string Kick = "kick";
+    public const string Ban = "ban";
+
+    /// <summary>What this build runs, sent with every poll so ACPitwall offers only these.</summary>
+    public static readonly IReadOnlyList<string> All = [Pit, Disqualify, Ballast, Message, Broadcast, Collisions, Kick, Ban];
+}
+
+internal static class StewardCommandErrors
+{
+    /// <summary>The command is malformed (no id, missing or out of range values).</summary>
+    public const string Invalid = "invalid";
+    /// <summary>This build does not know the type.</summary>
+    public const string UnknownType = "unknown_type";
+    /// <summary>No car with that id in the entry list.</summary>
+    public const string InvalidCar = "invalid_car";
+    /// <summary>Nobody drives the car.</summary>
+    public const string NotConnected = "not_connected";
+    /// <summary>The car is driven by another SteamID than the command names.</summary>
+    public const string StaleCar = "stale_car";
+    /// <summary>The server cannot do it (collisions need a minimum CSP version of 0.2.8).</summary>
+    public const string Unsupported = "unsupported";
+    /// <summary>The command failed while it ran.</summary>
+    public const string Failed = "failed";
+}
+
+internal static class StewardCommandJson
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+}
+
+/// <summary>What the commands act on: the running server (<see cref="ServerStewardCommandTarget"/>) or a test double.</summary>
+internal interface IStewardCommandTarget
+{
+    int CarCount { get; }
+
+    /// <summary>The SteamID of the driver of the car, null if nobody drives it.</summary>
+    ulong? DriverGuid(int carId);
+
+    /// <summary>Collisions can be switched per car (minimum CSP version 0.2.8 or newer).</summary>
+    bool CollisionsSupported { get; }
+
+    // Each action re-checks the driver and returns false if the car is no longer driven by guid.
+    bool TeleportToPits(int carId, ulong guid);
+    bool SetBallast(int carId, ulong guid, float? ballastKg, int? restrictor);
+    bool SendChat(int carId, ulong guid, string message);
+    void Broadcast(string message);
+    bool SetCollisions(int carId, ulong guid, bool enabled);
+    Task<bool> KickAsync(int carId, ulong guid, string? reason);
+    Task<bool> BanAsync(int carId, ulong guid, string? reason);
+}
+
+/// <summary>
+/// Validates and runs ACPitwall's commands on the target, at most once per id (the results of the last
+/// <see cref="RememberedResults"/> ids are kept, so a command ACPitwall delivers again is answered, not repeated).
+/// </summary>
+internal sealed class StewardCommandExecutor
+{
+    internal const int RememberedResults = 512;
+    internal const int MaxMessageLength = 255;
+    internal const int MaxRestrictor = 400;
+    internal const float MaxBallastKg = 1000;
+
+    private readonly IStewardCommandTarget _target;
+    private readonly Dictionary<string, StewardCommandResult> _results = new(StringComparer.Ordinal);
+    private readonly Queue<string> _order = new();
+
+    public StewardCommandExecutor(IStewardCommandTarget target)
+    {
+        _target = target;
+    }
+
+    public async Task<StewardCommandResult> ExecuteAsync(StewardCommand command)
+    {
+        if (string.IsNullOrWhiteSpace(command.Id) || command.Id.Length > 64)
+            return new StewardCommandResult(command.Id ?? "", false, StewardCommandErrors.Invalid, "command without a valid id");
+
+        if (_results.TryGetValue(command.Id, out var known))
+            return known;
+
+        StewardCommandResult result;
+        try
+        {
+            result = await RunAsync(command);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "ACPitwall command {Id} ({Type}) failed", command.Id, command.Type);
+            result = new StewardCommandResult(command.Id, false, StewardCommandErrors.Failed, ex.GetType().Name);
+        }
+
+        Remember(result);
+        if (result.Ok)
+            Log.Information("ACPitwall command {Id}: {Type} car {CarId}", command.Id, command.Type, command.CarId);
+        else
+            Log.Warning("ACPitwall command {Id}: {Type} car {CarId} refused: {Error} {Detail}", command.Id, command.Type, command.CarId, result.Error, result.Detail);
+        return result;
+    }
+
+    private void Remember(StewardCommandResult result)
+    {
+        _results[result.Id] = result;
+        _order.Enqueue(result.Id);
+        while (_order.Count > RememberedResults)
+            _results.Remove(_order.Dequeue());
+    }
+
+    private async Task<StewardCommandResult> RunAsync(StewardCommand command)
+    {
+        var id = command.Id!;
+        StewardCommandResult Error(string error, string detail) => new(id, false, error, detail);
+        StewardCommandResult Ok(string? detail = null) => new(id, true, Detail: detail);
+
+        if (command.Type == StewardCommandTypes.Broadcast)
+        {
+            if (!ValidMessage(command.Message))
+                return Error(StewardCommandErrors.Invalid, $"message must have 1 to {MaxMessageLength} characters");
+            _target.Broadcast(command.Message!);
+            return Ok();
+        }
+
+        if (!StewardCommandTypes.All.Contains(command.Type ?? ""))
+            return Error(StewardCommandErrors.UnknownType, $"unknown command type \"{command.Type}\"");
+
+        if (command.CarId is not { } carId || carId < 0 || carId >= _target.CarCount)
+            return Error(StewardCommandErrors.InvalidCar, $"no car {command.CarId}");
+        if (!ulong.TryParse(command.Guid, NumberStyles.None, CultureInfo.InvariantCulture, out var guid))
+            return Error(StewardCommandErrors.Invalid, "guid must be a SteamID64");
+
+        if (_target.DriverGuid(carId) is not { } driver)
+            return Error(StewardCommandErrors.NotConnected, $"nobody drives car {carId}");
+        if (driver != guid)
+            return Error(StewardCommandErrors.StaleCar, $"car {carId} is driven by someone else");
+
+        StewardCommandResult Acted(bool done, string? detail = null) =>
+            done ? Ok(detail) : Error(StewardCommandErrors.StaleCar, $"car {carId} changed its driver");
+
+        switch (command.Type)
+        {
+            case StewardCommandTypes.Pit:
+                if (command.Message != null && !ValidMessage(command.Message))
+                    return Error(StewardCommandErrors.Invalid, $"message must have 1 to {MaxMessageLength} characters");
+                if (!_target.TeleportToPits(carId, guid))
+                    return Acted(false);
+                return Acted(_target.SendChat(carId, guid, command.Message ?? "You have been sent to the pits."));
+
+            case StewardCommandTypes.Ballast:
+                if (command.BallastKg == null && command.Restrictor == null)
+                    return Error(StewardCommandErrors.Invalid, "ballastKg or restrictor is needed");
+                if (command.BallastKg is { } kg && (float.IsNaN(kg) || kg < 0 || kg > MaxBallastKg))
+                    return Error(StewardCommandErrors.Invalid, $"ballastKg must be 0 to {MaxBallastKg}");
+                if (command.Restrictor is < 0 or > MaxRestrictor)
+                    return Error(StewardCommandErrors.Invalid, $"restrictor must be 0 to {MaxRestrictor}");
+                return Acted(_target.SetBallast(carId, guid, command.BallastKg, command.Restrictor));
+
+            case StewardCommandTypes.Message:
+                if (!ValidMessage(command.Message))
+                    return Error(StewardCommandErrors.Invalid, $"message must have 1 to {MaxMessageLength} characters");
+                return Acted(_target.SendChat(carId, guid, command.Message!));
+
+            case StewardCommandTypes.Collisions:
+                if (command.Collisions is not { } enabled)
+                    return Error(StewardCommandErrors.Invalid, "collisions (true or false) is needed");
+                if (!_target.CollisionsSupported)
+                    return Error(StewardCommandErrors.Unsupported, "collisions per car need a minimum CSP version of 0.2.8");
+                return Acted(_target.SetCollisions(carId, guid, enabled));
+
+            case StewardCommandTypes.Kick:
+                return Acted(await _target.KickAsync(carId, guid, Trim(command.Reason)));
+
+            case StewardCommandTypes.Ban:
+                return Acted(await _target.BanAsync(carId, guid, Trim(command.Reason)));
+
+            case StewardCommandTypes.Disqualify:
+                return await DisqualifyAsync(command, carId, guid, Acted, Error);
+        }
+
+        return Error(StewardCommandErrors.UnknownType, $"unknown command type \"{command.Type}\"");
+    }
+
+    /// <summary>
+    /// A disqualification without the client app: the car goes to the pits, its collisions go off (so it cannot affect the
+    /// race if it drives on; only with CSP 0.2.8 or newer), the driver is told, and with kick it is kicked. The result file
+    /// gets the disqualification from ACPitwall at the end of the session (POST /finish), not from this command.
+    /// </summary>
+    private async Task<StewardCommandResult> DisqualifyAsync(StewardCommand command, int carId, ulong guid,
+        Func<bool, string?, StewardCommandResult> acted, Func<string, string, StewardCommandResult> error)
+    {
+        if (command.Message != null && !ValidMessage(command.Message))
+            return error(StewardCommandErrors.Invalid, $"message must have 1 to {MaxMessageLength} characters");
+
+        var reason = Trim(command.Reason);
+        var message = command.Message ?? (reason != null ? $"You are disqualified: {reason}" : "You are disqualified.");
+        if (message.Length > MaxMessageLength)
+            message = message[..MaxMessageLength];
+
+        if (!_target.SendChat(carId, guid, message))
+            return acted(false, null);
+
+        if (command.Kick)
+            return acted(await _target.KickAsync(carId, guid, reason ?? "disqualified"), "kicked");
+
+        if (!_target.TeleportToPits(carId, guid))
+            return acted(false, null);
+
+        if (!_target.CollisionsSupported)
+            return acted(true, "sent to the pits; collisions stay on (minimum CSP version below 0.2.8)");
+
+        return acted(_target.SetCollisions(carId, guid, false), "sent to the pits, collisions off");
+    }
+
+    private static bool ValidMessage(string? message) => !string.IsNullOrWhiteSpace(message) && message.Length <= MaxMessageLength;
+
+    private static string? Trim(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+            return null;
+        reason = reason.Trim();
+        return reason.Length > MaxMessageLength ? reason[..MaxMessageLength] : reason;
+    }
+}

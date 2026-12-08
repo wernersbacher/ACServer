@@ -192,6 +192,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             MandatoryPit = _configuration.Server.PitWindowStart < _configuration.Server.PitWindowEnd,
         };
         TargetCar = null;
+        // ACPitwall switched collisions off for this driver, not for whoever drives the car next
+        SetCollisionsDisabled(CollisionDisableReason.Steward, false);
     }
 
     internal void SetActive()
