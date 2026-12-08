@@ -14,13 +14,17 @@ namespace AssettoServer.Server;
 
 public sealed class StewardAdjudicationBridge : IDisposable
 {
+    /// <summary>Version of the /finish protocol this build speaks; ACPitwall passes its own in ACPITWALL_STEWARD_PROTOCOL.</summary>
+    internal const string Protocol = "1";
+    internal const string ProtocolHeader = "X-ACPitwall-Steward-Protocol";
+
     private readonly Uri? _endpoint;
     private readonly string? _token;
     private readonly HttpClient? _http;
 
     internal bool IsEnabled => _endpoint != null;
 
-    internal StewardAdjudicationBridge(string? endpoint, string? token, HttpMessageHandler? handler = null)
+    internal StewardAdjudicationBridge(string? endpoint, string? token, string? protocol, HttpMessageHandler? handler = null)
     {
         if (string.IsNullOrEmpty(endpoint) && string.IsNullOrEmpty(token))
             return;
@@ -30,6 +34,12 @@ public sealed class StewardAdjudicationBridge : IDisposable
             address.UserInfo.Length != 0 || address.Fragment.Length != 0 || string.IsNullOrWhiteSpace(token))
         {
             throw new ConfigurationException("ACPITWALL_STEWARD_URL must be an HTTP loopback address and ACPITWALL_STEWARD_TOKEN must be set.");
+        }
+
+        if (protocol != Protocol)
+        {
+            throw new ConfigurationException(
+                $"ACPitwall Steward bridge protocol mismatch: ACPITWALL_STEWARD_PROTOCOL is \"{protocol ?? "(not set)"}\", this AssettoServer build supports {Protocol}. Use an AssettoServer version that matches ACPitwall.");
         }
 
         _endpoint = address;
@@ -43,7 +53,8 @@ public sealed class StewardAdjudicationBridge : IDisposable
 
     internal static StewardAdjudicationBridge FromEnvironment() => new(
         Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_URL"),
-        Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_TOKEN"));
+        Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_TOKEN"),
+        Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_PROTOCOL"));
 
     internal async Task<StewardDecisions?> FinalizeAsync(int session, SessionType type, int lapEvents, CancellationToken stoppingToken)
     {
@@ -57,8 +68,15 @@ public sealed class StewardAdjudicationBridge : IDisposable
                 Content = JsonContent.Create(new StewardFinalizationRequest(session, type.ToString().ToLowerInvariant(), lapEvents))
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+            request.Headers.Add(ProtocolHeader, Protocol);
 
             using var response = await _http.SendAsync(request, stoppingToken);
+            if (response.StatusCode == HttpStatusCode.Conflict)
+            {
+                Log.Error("ACPitwall refused stewardship finalization for session {Session}: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Results are published without Steward decisions; update AssettoServer or ACPitwall so their protocols match", session, Protocol);
+                return null;
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 Log.Warning("ACPitwall declined stewardship finalization for session {Session}: HTTP {Status}", session, (int)response.StatusCode);
