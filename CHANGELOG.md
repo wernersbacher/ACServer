@@ -21,6 +21,8 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 - Default `CLIENT_SEND_INTERVAL_HZ` is 30 instead of 20 (when missing from `server_cfg.ini` and in the bundled
   `server_cfg.ini`)
 - The chat log no longer shows the admin password: `/admin <password>` is logged as `/admin ***`
+- Merge upstream changes up to `2160fd3` (command line moved to System.CommandLine with `generate-config`, `new-preset`
+  and `fast-lane` subcommands, systemd support, `#` comments in ini files, UDP association only from the TCP address)
 
 ## v1.0.0 (2026-12-08)
 

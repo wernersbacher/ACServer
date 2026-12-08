@@ -1,8 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -30,7 +30,7 @@ public static partial class CrashReportHelper
 
     public static void HandleFatalException(Exception ex)
     {
-        Environment.ExitCode = ExitCodeFor(ex);
+        Program.ExitCode = ExitCodeFor(ex);
         Log.Fatal(ex, "Fatal exception occurred");
         string? crashReportPath = null;
 
@@ -66,14 +66,13 @@ public static partial class CrashReportHelper
     public static string GenerateCrashReport(ConfigurationLocations locations, Exception exception)
     {
         Template template;
-        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("AssettoServer.Assets.crash_report.md.tpl")!)
-        using (var streamReader = new StreamReader(stream))
+        using (var streamReader = EmbeddedResources.Crash_report.Md.Tpl.GetReader())
         {
             template = Template.Parse(streamReader.ReadToEnd());
         }
 
         var pluginConfigFiles = new List<Attachment>();
-        foreach (var file in Directory.EnumerateFiles(locations.BaseFolder, "plugin_*.yml"))
+        foreach (var file in Directory.EnumerateFiles(locations.ConfigurationDirectory, "plugin_*.yml"))
         {
             pluginConfigFiles.Add(new Attachment
             {
@@ -83,11 +82,11 @@ public static partial class CrashReportHelper
             });
         }
         
-        Directory.CreateDirectory("crash");
+        Directory.CreateDirectory(ConfigurationLocations.CrashDirectory);
         var filename = $"crash_{DateTime.Now:yyyyMMdd_HHmmss}.txt";
         var result = template.Render(new
         {
-            Timestamp = DateTime.Now.ToString("g"),
+            Timestamp = DateTime.Now.ToString("g", CultureInfo.InvariantCulture),
             ServerVersion = ThisAssembly.AssemblyInformationalVersion,
             OsVersion = Environment.OSVersion.VersionString,
             CpuArchitecture = RuntimeInformation.ProcessArchitecture,
@@ -120,7 +119,7 @@ public static partial class CrashReportHelper
             }.Concat(pluginConfigFiles)
         });
 
-        var path = Path.Join("crash", filename);
+        var path = Path.Join(ConfigurationLocations.CrashDirectory, filename);
         File.WriteAllText(path, result);
         return Path.GetFullPath(path);
     }

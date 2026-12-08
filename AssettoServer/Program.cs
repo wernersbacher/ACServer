@@ -1,25 +1,25 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.CommandLine;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using AssettoServer.CliCommands;
 using AssettoServer.Server.Configuration;
 using AssettoServer.Utils;
 using Autofac.Extensions.DependencyInjection;
-using CommandLine;
 using DotNext.Collections.Generic;
+using FastLaneUtils;
 using FluentValidation;
-using JetBrains.Annotations;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Prometheus;
 using Serilog;
-using Parser = CommandLine.Parser;
 
 namespace AssettoServer;
 
@@ -30,30 +30,19 @@ public static class Program
 #else
     public static readonly bool IsDebugBuild = false;
 #endif
+
+    // Exit code of the server run: 0 after a normal stop, set by CrashReportHelper after a fatal error
+    internal static int ExitCode { get; set; }
+    internal const int InvalidArgumentsExitCode = 2;
     
-    [UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
     private class Options
     {
-        [Option('p', "preset", Required = false, SetName = "AssettoServer", HelpText = "Configuration preset")]
         public string Preset { get; set; } = "";
-
-        [Option('c', Required = false, SetName = "Content Manager compatibility", HelpText = "Path to server configuration")]
         public string ServerCfgPath { get; set; } = "";
-
-        [Option('e', Required = false, SetName = "Content Manager compatibility", HelpText = "Path to entry list")]
         public string EntryListPath { get; set; } = "";
-
-        [Option("plugins-from-workdir", Required = false, HelpText = "Additionally load plugins from working directory")]
         public bool LoadPluginsFromWorkdir { get; set; } = false;
-
-        [Option("verbose", Required = false, HelpText = "Change log level to verbose")]
         public bool UseVerboseLogging { get; set; } = false;
-        
-        [Option('r',"use-random-preset", Required = false, HelpText = "Use a random available configuration preset")]
         public bool UseRandomPreset { get; set; } = false;
-        
-        [Option('g',"generate-config", Required = false, HelpText = "Generate configuration file for all installed plugins")]
-        public bool GenerateConfigs { get; set; } = false;
     }
 
     private class StartOptions
@@ -66,28 +55,72 @@ public static class Program
 
     public static bool IsContentManager { get; private set; }
     public static ConfigurationLocations? ConfigurationLocations { get; private set; }
+    public static bool IsRestarting { get; private set; }
     
     private static bool _loadPluginsFromWorkdir;
-    private static bool _generatePluginConfigs;
     private static TaskCompletionSource<StartOptions> _restartTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
     
-    internal static async Task Main(string[] args)
+    internal static async Task<int> Main(string[] args)
     {
         SetupFluentValidation();
         SetupMetrics();
         DetectContentManager();
         
-        var parsed = Parser.Default.ParseArguments<Options>(args);
-        var options = parsed.Value;
-        if (options == null)
-        {
-            if (parsed.Errors.Any(e => e.Tag is not (ErrorType.HelpRequestedError or ErrorType.VersionRequestedError)))
-                Environment.ExitCode = 2;
-            return;
-        }
+        return await InvokeAsync(CreateRootCommand(), args);
+    }
 
+    /// <summary>
+    /// Runs the command line: invalid arguments exit with 2 (help and version are no errors),
+    /// otherwise the exit code of the command (server run: 0 after a normal stop, 1 or 78 after a fatal error).
+    /// </summary>
+    internal static async Task<int> InvokeAsync(RootCommand rootCommand, string[] args)
+    {
+        var parseResult = rootCommand.Parse(args);
+        var exitCode = await parseResult.InvokeAsync();
+        return parseResult.Errors.Count > 0 ? InvalidArgumentsExitCode : exitCode;
+    }
+
+    private static RootCommand CreateRootCommand()
+    {
+        var presetOption = new Option<string?>("--preset", "-p") { Description = "Configuration preset" };
+        var serverCfgPathOption = new Option<string?>("-c") { Description = "Path to server configuration" };
+        var entryListPathOption = new Option<string?>("-e") { Description = "Path to entry list" };
+        var loadPluginsFromWorkdirOption = new Option<bool>("--plugins-from-workdir") { Description = "Additionally load plugins from working directory" };
+        var useVerboseLoggingOption = new Option<bool>("--verbose") { Description = "Change log level to verbose" };
+        var useRandomPresetOption = new Option<bool>("--use-random-preset", "-r") { Description = "Use a random available configuration preset" };
+
+        var rootCommand = new RootCommand("Custom Assetto Corsa server with focus on freeroam");
+        rootCommand.Options.Add(presetOption);
+        rootCommand.Options.Add(serverCfgPathOption);
+        rootCommand.Options.Add(entryListPathOption);
+        rootCommand.Options.Add(loadPluginsFromWorkdirOption);
+        rootCommand.Options.Add(useVerboseLoggingOption);
+        rootCommand.Options.Add(useRandomPresetOption);
+
+        rootCommand.Subcommands.Add(FastLaneCommand.CreateCommand());
+        rootCommand.Subcommands.Add(GenerateConfigCommand.CreateCommand());
+        rootCommand.Subcommands.Add(NewPresetCommand.CreateCommand());
+
+        rootCommand.SetAction(async (parseResult, _) =>
+        {
+            await RunAsync(new Options
+            {
+                Preset = parseResult.GetValue(presetOption) ?? "",
+                ServerCfgPath = parseResult.GetValue(serverCfgPathOption) ?? "",
+                EntryListPath = parseResult.GetValue(entryListPathOption) ?? "",
+                LoadPluginsFromWorkdir = parseResult.GetValue(loadPluginsFromWorkdirOption),
+                UseVerboseLogging = parseResult.GetValue(useVerboseLoggingOption),
+                UseRandomPreset = parseResult.GetValue(useRandomPresetOption),
+            });
+            return ExitCode;
+        });
+
+        return rootCommand;
+    }
+
+    private static async Task RunAsync(Options options)
+    {
         _loadPluginsFromWorkdir = options.LoadPluginsFromWorkdir;
-        _generatePluginConfigs = options.GenerateConfigs;
         
         if (IsContentManager)
         {
@@ -96,9 +129,9 @@ public static class Program
         
         if (options.UseRandomPreset)
         {
-            var presetsPath = Path.Join(AppContext.BaseDirectory, "presets");
-            var presets = Path.Exists(presetsPath) ? 
-                Directory.EnumerateDirectories("presets").Select(Path.GetFileName).OfType<string>().ToArray() : [];
+            var presets = Path.Exists("presets")
+                ? Directory.EnumerateDirectories("presets").Select(Path.GetFileName).OfType<string>().ToArray()
+                : [];
             
             if (presets.Length > 0)
                 options.Preset = presets[Random.Shared.Next(presets.Length)];
@@ -106,8 +139,7 @@ public static class Program
                 Log.Warning("Presets directory does not exist or contain any preset");
         }
 
-        string logPrefix = string.IsNullOrEmpty(options.Preset) ? "log" : options.Preset;
-        Logging.CreateLogger(logPrefix, IsContentManager, options.Preset, options.UseVerboseLogging);
+        Logging.CreateLogger(IsContentManager, options.Preset, options.UseVerboseLogging);
         
         AppDomain.CurrentDomain.UnhandledException += UnhandledException;
         Log.Information("AssettoServer {Version}", ThisAssembly.AssemblyInformationalVersion);
@@ -136,6 +168,7 @@ public static class Program
                 await serverTask;
 
                 startOptions = await _restartTask.Task;
+                IsRestarting = false;
             }
             else break;
         }
@@ -147,6 +180,7 @@ public static class Program
         string? entryListPath = null,
         PortOverrides? portOverrides = null)
     {
+        IsRestarting = true;
         Log.Information("Initiated in-process server restart");
         _restartTask.SetResult(new StartOptions
         {
@@ -169,10 +203,9 @@ public static class Program
         
         try
         {
-            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, _generatePluginConfigs, portOverrides);
+            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides);
 
-            string logPrefix = string.IsNullOrEmpty(preset) ? "log" : preset;
-            Logging.CreateLogger(logPrefix, IsContentManager, preset, useVerboseLogging, config.Extra.RedactIpAddresses, config.Extra.LokiSettings);
+            Logging.CreateLogger(IsContentManager, preset, useVerboseLogging, config.Extra.RedactIpAddresses, config.Extra.LokiSettings);
 
             if (!string.IsNullOrEmpty(preset))
             {

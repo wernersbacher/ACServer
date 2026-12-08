@@ -35,7 +35,6 @@ public partial class ACServerConfiguration
     [YamlIgnore] public string? CSPExtraOptions { get; }
     [YamlIgnore] public string BaseFolder { get; }
     [YamlIgnore] public bool LoadPluginsFromWorkdir { get; }
-    [YamlIgnore] public bool GeneratePluginConfigs { get; }
     [YamlIgnore] public int RandomSeed { get; } = Random.Shared.Next();
     [YamlIgnore] public string? Preset { get; }
     [YamlIgnore] public DrsZones DrsZones { get; }    
@@ -55,12 +54,11 @@ public partial class ACServerConfiguration
      *
      * When "entryListPath" is set, it takes precedence and entry_list.ini will be loaded from the specified path.
      */
-    public ACServerConfiguration(string? preset, ConfigurationLocations locations, bool loadPluginsFromWorkdir, bool generatePluginConfigs, PortOverrides? portOverrides)
+    public ACServerConfiguration(string? preset, ConfigurationLocations locations, bool loadPluginsFromWorkdir, PortOverrides? portOverrides)
     {
         Preset = preset;
-        BaseFolder = locations.BaseFolder;
+        BaseFolder = locations.ConfigurationDirectory;
         LoadPluginsFromWorkdir = loadPluginsFromWorkdir;
-        GeneratePluginConfigs = generatePluginConfigs;
         Server = LoadServerConfiguration(locations.ServerCfgPath, portOverrides);
         EntryList = LoadEntryList(locations.EntryListPath);
         Setups = LoadSetups();
@@ -78,22 +76,8 @@ public partial class ACServerConfiguration
             ACExtraConfiguration.ReferenceConfiguration, 
             $"AssettoServer {ThisAssembly.AssemblyInformationalVersion}");
         
-        var parsedTrackOptions = CSPTrackOptions = CSPTrackOptions.Parse(Server.Track);
-        if (Extra.MinimumCSPVersion.HasValue
-            && (!CSPTrackOptions.MinimumCSPVersion.HasValue || Extra.MinimumCSPVersion.Value > CSPTrackOptions.MinimumCSPVersion.Value))
-        {
-            CSPTrackOptions = new CSPTrackOptions
-            {
-                Track = parsedTrackOptions.Track,
-                Flags = parsedTrackOptions.Flags,
-                MinimumCSPVersion = Extra.MinimumCSPVersion
-            };
-            Server.Track = CSPTrackOptions.ToString();
-        }
-        else
-        {
-            CSPTrackOptions = parsedTrackOptions;
-        }
+        CSPTrackOptions = CSPTrackOptions.Parse(Server.Track, Extra.MinimumCSPVersion);
+        Server.Track = CSPTrackOptions.ToString();
 
         if (CSPTrackOptions.MinimumCSPVersion.HasValue)
         {
@@ -117,8 +101,7 @@ public partial class ACServerConfiguration
             if (!File.Exists(path))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                using var serverCfg = Assembly.GetExecutingAssembly()
-                    .GetManifestResourceStream("AssettoServer.Assets.server_cfg.ini")!;
+                using var serverCfg = EmbeddedResources.Configuration.Server_cfg.Ini.GetStream();
                 using var outFile = File.Create(path);
                 serverCfg.CopyTo(outFile);
             }
@@ -148,8 +131,7 @@ public partial class ACServerConfiguration
             if (!File.Exists(path))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                using var entryList = Assembly.GetExecutingAssembly()
-                    .GetManifestResourceStream("AssettoServer.Assets.entry_list.ini")!;
+                using var entryList = EmbeddedResources.Configuration.Entry_list.Ini.GetStream();
                 using var outFile = File.Create(path);
                 entryList.CopyTo(outFile);
             }
@@ -347,7 +329,7 @@ public partial class ACServerConfiguration
                         .WithEventEmitter(next => new YamlFlowStyleEmitter<Vector3>(next))
                         .Build();
                     using var file = File.CreateText(configPath);
-                    ConfigurationSchemaGenerator.WriteModeLine(file, BaseFolder, schemaPath);
+                    ConfigurationSchemaGenerator.WriteModeLine(file, schemaPath, BaseFolder);
                     var configObj = Activator.CreateInstance(plugin.ConfigurationType)!;
                     serializer.Serialize(file, configObj, plugin.ConfigurationType);
                 }
@@ -398,7 +380,7 @@ public partial class ACServerConfiguration
             if (!File.Exists(path))
             {
                 using var file = File.CreateText(path);
-                ConfigurationSchemaGenerator.WriteModeLine(file, BaseFolder, schemaPath);
+                ConfigurationSchemaGenerator.WriteModeLine(file, schemaPath, BaseFolder);
                 new ACExtraConfiguration().ToStream(file);
             }
 
