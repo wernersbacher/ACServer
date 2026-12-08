@@ -20,6 +20,7 @@ using AssettoServer.Server.Configuration;
 using AssettoServer.Server.OpenSlotFilters;
 using AssettoServer.Server.Weather;
 using AssettoServer.Shared.Model;
+using AssettoServer.Shared.Utils;
 using AssettoServer.Shared.Network.Packets;
 using AssettoServer.Shared.Network.Packets.Incoming;
 using AssettoServer.Shared.Network.Packets.Outgoing;
@@ -62,6 +63,7 @@ public class ACTcpClient : IClient
     public InputMethod InputMethod { get; set; }
 
     internal SocketAddress? UdpEndpoint { get; private set; }
+    private readonly SocketAddress _tcpEndpoint;
     public bool HasUdpEndpoint => UdpEndpoint != null;
     public bool SupportsCSPCustomUpdate { get; private set; }
     public int? CSPVersion { get; private set; }
@@ -231,6 +233,7 @@ public class ACTcpClient : IClient
         tcpClient.LingerState = new LingerOption(true, 2);
         tcpClient.NoDelay = true;
 
+        _tcpEndpoint = tcpClient.Client.RemoteEndPoint!.Serialize();
         TcpStream = tcpClient.GetStream();
 
         TcpSendBuffer = GC.AllocateArray<byte>(ushort.MaxValue + 2, true);
@@ -443,6 +446,7 @@ public class ACTcpClient : IClient
                             Name, Guid, SessionId, EntryCar.Model, EntryCar.Skin);
 
                         var cfg = _configuration.Server;
+                        var session = _sessionManager.CurrentSession;
                         var checksums = _checksumManager.GetChecksumsForHandshake(EntryCar.Model);
                         HandshakeResponse handshakeResponse = new HandshakeResponse
                         {
@@ -473,8 +477,8 @@ public class ACTcpClient : IClient
                             TrackName = cfg.Track,
                             TyreConsumptionRate = cfg.TyreConsumptionRate,
                             UdpPort = cfg.UdpPort,
-                            CurrentSession = _sessionManager.CurrentSession.Configuration,
-                            SessionTime = _sessionManager.CurrentSession.SessionTimeMilliseconds,
+                            CurrentSession = session.Configuration,
+                            SessionTime = session.SessionTimeMilliseconds,
                             ChecksumCount = (byte)checksums.Count,
                             ChecksumPaths = checksums.Select(c => c.Key),
                             CurrentTime = 0, // Ignored by AC
@@ -482,7 +486,7 @@ public class ACTcpClient : IClient
                             RandomSeed = _configuration.RandomSeed,
                             SessionCount = (byte)_configuration.Sessions.Count,
                             Sessions = _configuration.Sessions,
-                            SpawnPosition = SessionId,
+                            SpawnPosition = session.GetGridPosition(SessionId),
                             TrackGrip = _weatherManager.CurrentWeather.TrackGrip,
                             MaxContactsPerKm = cfg.MaxContactsPerKm
                         };
@@ -622,7 +626,7 @@ public class ACTcpClient : IClient
     private void OnSpectateCar(PacketReader reader)
     {
         var spectatePacket = reader.ReadPacket<SpectateCar>();
-        if (spectatePacket.SessionId == SessionId || spectatePacket.SessionId > _entryCarManager.EntryCars.Length)
+        if (spectatePacket.SessionId == SessionId || spectatePacket.SessionId >= _entryCarManager.EntryCars.Length)
         {
             EntryCar.TargetCar = null;
         }
@@ -804,7 +808,7 @@ public class ACTcpClient : IClient
             PageIndex = carListRequest.PageIndex,
             EntryCarsCount = carsInPage.Count,
             EntryCars = carsInPage,
-            CarResults = _sessionManager.CurrentSession.Results ?? new Dictionary<byte, EntryCarResult>(),
+            CarResults = _sessionManager.GetCarListResults(),
         };
 
         CarListResponseSending?.Invoke(this, new CarListResponseSendingEventArgs(carListResponse));
@@ -831,11 +835,8 @@ public class ACTcpClient : IClient
     {
         LapCompletedIncoming lapPacket = reader.ReadPacket<LapCompletedIncoming>();
 
-        _configuration.Server.DynamicTrack.TotalLapCount++;
-        if (_sessionManager.OnLapCompleted(this, lapPacket))
+        if (_sessionManager.ReceiveLap(this, lapPacket) is { } packet)
         {
-            LapCompletedOutgoing packet = CreateLapCompletedPacket(SessionId, lapPacket.LapTime, lapPacket.Cuts);
-            _entryCarManager.BroadcastPacket(packet);
             LapCompleted?.Invoke(this, new LapCompletedEventArgs(packet));
         }
     }
@@ -921,7 +922,7 @@ public class ACTcpClient : IClient
                 });
             }
 
-            _entryCarManager.BroadcastPacket(CreateLapCompletedPacket(0xFF, 0, 0));
+            _sessionManager.SendLapStandings();
             FirstUpdateSent?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
@@ -932,38 +933,9 @@ public class ACTcpClient : IClient
 
     private void KickForFailedChecksum() => _ = _entryCarManager.KickAsync(this, KickReason.ChecksumFailed, null, null, $"{Name} failed the checksum check and has been kicked.");
 
-    private LapCompletedOutgoing CreateLapCompletedPacket(byte sessionId, uint lapTime, int cuts)
-    {
-        // TODO: double check and rewrite this
-        if (_sessionManager.CurrentSession.Results == null)
-            throw new ArgumentNullException(nameof(_sessionManager.CurrentSession.Results));
-
-        var laps = _sessionManager.CurrentSession.Results
-            .OrderBy(result => string.IsNullOrEmpty(result.Value.Name))
-            .ThenBy(result => result.Value.Name)
-            .Select(result => new LapCompletedOutgoing.CompletedLap
-            {
-                SessionId = result.Key,
-                LapTime = _sessionManager.CurrentSession.Configuration.Type == SessionType.Race ? result.Value.TotalTime : result.Value.BestLap,
-                NumLaps = (ushort)result.Value.NumLaps,
-                HasCompletedLastLap = (byte)(result.Value.HasCompletedLastLap ? 1 : 0),
-                RacePos = (byte)result.Value.RacePos,
-            })
-            .OrderBy(lap => lap.LapTime);
-
-        return new LapCompletedOutgoing
-        {
-            SessionId = sessionId,
-            LapTime = lapTime,
-            Cuts = (byte)cuts,
-            Laps = laps.ToArray(),
-            TrackGrip = _weatherManager.CurrentWeather.TrackGrip
-        };
-    }
-
     internal bool TryAssociateUdp(SocketAddress endpoint)
     {
-        if (UdpEndpoint != null)
+        if (UdpEndpoint != null || IsDisconnectRequested || !endpoint.IpEquals(_tcpEndpoint))
             return false;
 
         UdpEndpoint = endpoint;
@@ -972,37 +944,48 @@ public class ACTcpClient : IClient
 
     internal async Task DisconnectAsync()
     {
+        if (Interlocked.CompareExchange(ref _disconnectRequested, 1, 0) == 1)
+            return;
+
+        await Task.Yield();
         try
         {
-            if (Interlocked.CompareExchange(ref _disconnectRequested, 1, 0) == 1)
-                return;
-
-            await Task.Yield();
-
             if (!string.IsNullOrEmpty(Name))
-            {
                 Logger.Debug("Disconnecting {ClientName} ({ClientSteamId} - {ClientIpEndpoint})", Name, Guid, (IPEndPoint?)TcpClient.Client.RemoteEndPoint);
-                Disconnecting?.Invoke(this, EventArgs.Empty);
-            }
 
+            Disconnecting?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            Logger.Error(ex, "Disconnect handler failed for {ClientName}", Name);
+        }
+        finally
+        {
             OutgoingPacketChannel.Writer.TryComplete();
-            await SendLoopTask.WaitAsync(TimeSpan.FromSeconds(2));
+            try
+            {
+                await SendLoopTask.WaitAsync(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(ex, "TCP send loop did not finish cleanly for {ClientName}", Name);
+            }
 
             try
             {
                 DisconnectTokenSource.Cancel();
-                DisconnectTokenSource.Dispose();
             }
-            catch (ObjectDisposedException) { }
-
-            if (IsConnected)
-                await _entryCarManager.DisconnectClientAsync(this);
-
-            TcpClient.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Logger.Error(ex, "Error disconnecting {ClientName}", Name);
+            catch (Exception ex)
+            {
+                Logger.Debug(ex, "Error cancelling TCP connection for {ClientName}", Name);
+            }
+            finally
+            {
+                DisconnectTokenSource.Dispose();
+                if (IsConnected)
+                    await _entryCarManager.DisconnectClientAsync(this);
+                TcpClient.Dispose();
+            }
         }
     }
 

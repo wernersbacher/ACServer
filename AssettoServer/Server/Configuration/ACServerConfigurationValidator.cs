@@ -1,5 +1,7 @@
 ﻿using FluentValidation;
 
+using AssettoServer.Shared.Model;
+
 namespace AssettoServer.Server.Configuration;
 
 public class ACServerConfigurationValidator : AbstractValidator<ACServerConfiguration>
@@ -51,18 +53,21 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
         RuleFor(cfg => cfg.Server).ChildRules(server =>
         {
             server.RuleFor(s => s.Track).NotEmpty();
+            server.RuleFor(s => s.RefreshRateHz).GreaterThan((byte)0);
+            server.RuleFor(s => s.MaxClients).InclusiveBetween(1, byte.MaxValue);
             server.RuleFor(s => s.TrackConfig).NotNull();
             server.RuleFor(s => s.FuelConsumptionRate).GreaterThanOrEqualTo(0);
             server.RuleFor(s => s.MechanicalDamageRate).GreaterThanOrEqualTo(0);
             server.RuleFor(s => s.TyreConsumptionRate).GreaterThanOrEqualTo(0);
-            server.RuleFor(s => s.InvertedGridPositions).GreaterThanOrEqualTo((short)0);
+            server.RuleFor(s => s.InvertedGridPositions).GreaterThanOrEqualTo((short)-1);
             server.RuleFor(s => s.LegalTyres).NotNull();
             server.RuleFor(s => s.WelcomeMessagePath).NotNull();
             server.RuleFor(s => s.TimeOfDayMultiplier).GreaterThanOrEqualTo(0);
             server.RuleFor(s => s.KickQuorum).InclusiveBetween((ushort)0, (ushort)90);
             server.RuleFor(s => s.VotingQuorum).InclusiveBetween((ushort)0, (ushort)100);
             server.RuleFor(s => s.QualifyMaxWait).GreaterThanOrEqualTo((ushort)100);
-            server.RuleFor(s => s.ResultScreenTime).GreaterThanOrEqualTo(1);
+            server.RuleFor(s => s.RaceOverTime).InclusiveBetween(0, int.MaxValue / 1000);
+            server.RuleFor(s => s.ResultScreenTime).InclusiveBetween(1, int.MaxValue / 1000);
 
             server.RuleForEach(s => s.Weathers).ChildRules(weather =>
             {
@@ -74,7 +79,20 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
             {
                 dynTrack.RuleFor(d => d.StartGrip).InclusiveBetween(0, 1);
                 dynTrack.RuleFor(d => d.SessionTransfer).InclusiveBetween(0, 1);
+                dynTrack.RuleFor(d => d.LapGain).GreaterThanOrEqualTo(0);
             });
+        });
+
+        RuleFor(cfg => cfg.Sessions).NotEmpty().WithMessage("Configure at least one [PRACTICE], [QUALIFY] or [RACE] session.");
+        RuleForEach(cfg => cfg.Sessions).ChildRules(session =>
+        {
+            session.RuleFor(s => s.Time).InclusiveBetween(0, ushort.MaxValue);
+            session.RuleFor(s => s.Laps).InclusiveBetween(0, ushort.MaxValue);
+            session.RuleFor(s => s.WaitTime).LessThanOrEqualTo((uint)ushort.MaxValue);
+            session.RuleFor(s => s.IsOpen).IsInEnum();
+            session.RuleFor(s => s.Laps).GreaterThan(0)
+                .When(s => s.Type == SessionType.Race && s.Time == 0)
+                .WithMessage("A race needs a positive TIME or LAPS value.");
         });
 
         RuleFor(cfg => cfg.EntryList).ChildRules(entryList =>

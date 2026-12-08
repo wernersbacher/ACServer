@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -7,7 +8,6 @@ using AssettoServer.Commands;
 using AssettoServer.Network.Tcp;
 using AssettoServer.Server;
 using AssettoServer.Server.Configuration;
-using AssettoServer.Server.Configuration.Kunos;
 using AssettoServer.Server.Weather;
 using AssettoServer.Shared.Network.Packets;
 using AssettoServer.Shared.Network.Packets.Outgoing;
@@ -34,9 +34,9 @@ public class UdpPluginServer : BackgroundService
     private readonly SocketAddress _inAddress;
     private readonly SocketAddress _outAddress;
     private readonly Socket _socket;
-    private static ThreadLocal<byte[]> SendBuffer { get; } = new(() => new byte[1500]);
+    private static ThreadLocal<byte[]> SendBuffer { get; } = new(() => new byte[4096]);
     private const byte RequiredProtocolVersion = 4;
-    private ushort _realtimePosInterval = 1000;
+    private volatile ushort _realtimePosInterval = 1000;
 
     public UdpPluginServer(
         SessionManager sessionManager,
@@ -87,10 +87,17 @@ public class UdpPluginServer : BackgroundService
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                long startTime = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                int interval = _realtimePosInterval;
+                if (interval == 0)
+                {
+                    await Task.Delay(100, cancellationToken);
+                    continue;
+                }
+
+                long startTime = Stopwatch.GetTimestamp();
                 foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
                 {
-                    if (car.Client?.HasSentFirstUpdate ?? true)
+                    if (car.Client?.HasSentFirstUpdate == true)
                     {
                         SendPacket(new CarUpdate
                         {
@@ -103,15 +110,31 @@ public class UdpPluginServer : BackgroundService
                         });
                     }
                 }
-                long endTime = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-                // Log.Debug($"UdpPlugin: CarUpdate took {endTime - startTime}ms");
-
-                await Task.Delay((int)(_realtimePosInterval - (endTime - startTime)), cancellationToken);
+                int elapsed = (int)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds;
+                await Task.Delay(Math.Max(1, interval - elapsed), cancellationToken);
             }
         }, cancellationToken);
 
-        Task receiveTask = Task.Factory.StartNew(() => ReceiveLoop(cancellationToken), TaskCreationOptions.LongRunning);
-        await Task.WhenAll(realtimeTask, receiveTask);
+        Task receiveTask = Task.Factory.StartNew(() => ReceiveLoop(cancellationToken), CancellationToken.None,
+            TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            await Task.WhenAll(realtimeTask, receiveTask);
+        }
+        finally
+        {
+            _sessionManager.SessionChanged -= OnSessionChanged;
+            _sessionManager.SessionFinished -= SendEndSession;
+            _chatService.MessageReceived -= OnChatMessage;
+            _entryCarManager.ClientConnected -= OnClientConnected;
+            _entryCarManager.ClientDisconnected -= OnClientDisconnected;
+            foreach (var car in _entryCarManager.ConnectedCars.Values)
+            {
+                if (car.Client is { } client)
+                    DetachClient(client);
+            }
+            _socket.Dispose();
+        }
     }
 
     private void ReceiveLoop(CancellationToken stoppingToken)
@@ -121,19 +144,9 @@ public class UdpPluginServer : BackgroundService
 
         SendPacket(new Version{ ProtocolVersion = RequiredProtocolVersion });
         SendSessionInfo(-1, true);
-        _sessionManager.SessionChanged += (_, args) =>
-        {
-            SendEndSession();
-            SendSessionInfo((short)args.NextSession.Configuration.Id, true);
-        };
-        _chatService.MessageReceived += (client, args) =>
-        {
-            SendPacket(new Chat
-            {
-                SessionId = client.SessionId,
-                Message = args.Message,
-            });
-        };
+        _sessionManager.SessionChanged += OnSessionChanged;
+        _sessionManager.SessionFinished += SendEndSession;
+        _chatService.MessageReceived += OnChatMessage;
         _entryCarManager.ClientConnected += OnClientConnected;
         _entryCarManager.ClientDisconnected += OnClientDisconnected;
 
@@ -157,6 +170,19 @@ public class UdpPluginServer : BackgroundService
                 Log.Error(ex, "Error in UDP plugin receive loop");
             }
         }
+    }
+
+    private void OnSessionChanged(SessionManager sender, SessionChangedEventArgs args)
+    {
+        if (args.PreviousSession is { HasSentRaceOverPacket: false })
+            SendEndSession();
+
+        SendSessionInfo((short)args.NextSession.Configuration.Id, true);
+    }
+
+    private void OnChatMessage(ACTcpClient client, ChatEventArgs args)
+    {
+        SendPacket(new Chat { SessionId = client.SessionId, Message = args.Message });
     }
 
     private void Send(byte[] buffer, int offset, int size)
@@ -184,7 +210,10 @@ public class UdpPluginServer : BackgroundService
     {
         try
         {
-            PacketReader packetReader = new PacketReader(null, buffer);
+            if (size == 0)
+                return;
+
+            PacketReader packetReader = new PacketReader(null, buffer.AsMemory(0, size));
 
             UdpPluginProtocol packetId = (UdpPluginProtocol)packetReader.Read<byte>();
 
@@ -268,18 +297,11 @@ public class UdpPluginServer : BackgroundService
                 case UdpPluginProtocol.SetSessionInfo:
                 {
                     SetSessionInfo sessionInfo = packetReader.ReadPacket<SetSessionInfo>();
-                    if (sessionInfo.SessionIndex > 0 && sessionInfo.SessionIndex < _configuration.Sessions.Count)
+                    if (_sessionManager.UpdateSessionConfiguration(sessionInfo))
                     {
-                        SessionConfiguration session = _configuration.Sessions[sessionInfo.SessionIndex];
-                        session.Name = sessionInfo.SessionName;
-                        session.Laps = sessionInfo.Laps;
-                        session.Time = sessionInfo.Time;
-                        session.Type = sessionInfo.SessionType;
-                        session.WaitTime = sessionInfo.WaitTime;
-                        _sessionManager.SetSession(sessionInfo.SessionIndex);
                         SendSessionInfo(sessionInfo.SessionIndex, false);
                         Log.Information("UdpPlugin: session {Index} set to name {SessionName}, type {SessionType}, laps {SessionLaps}, time {SessionTime}, waitTime {SessionWaitTime}",
-                            sessionInfo.SessionIndex, session.Name, session.Type, session.Laps, session.Time, session.WaitTime);
+                            sessionInfo.SessionIndex, sessionInfo.SessionName, sessionInfo.SessionType, sessionInfo.Laps, sessionInfo.Time, sessionInfo.WaitTime);
                     }
                     else
                     {
@@ -343,17 +365,13 @@ public class UdpPluginServer : BackgroundService
     private void SendSessionInfo(short sessionId, bool isNew)
     {
         SessionState currentSession = _sessionManager.CurrentSession;
-        SessionConfiguration sessionConfig;
+        var sessionConfig = currentSession.Configuration;
 
-        if (sessionId == -1)
-        {
-            sessionConfig = currentSession.Configuration;
-        }
-        else if (sessionId >= 0 && sessionId < _configuration.Sessions.Count)
+        if (sessionId >= 0 && sessionId < _configuration.Sessions.Count)
         {
             sessionConfig = _configuration.Sessions[sessionId];
         }
-        else
+        else if (sessionId != -1)
         {
             SendPacket(new Error { Message = $"ERROR: ACSP_GET_SESSION_INFO out of bounds: {sessionId}" });
             return;
@@ -364,7 +382,7 @@ public class UdpPluginServer : BackgroundService
             IsNew = isNew,
             ProtocolVersion = RequiredProtocolVersion,
             SessionIndex = (byte)sessionConfig.Id,
-            CurrentSessionIndex = (byte)_sessionManager.CurrentSessionIndex,
+            CurrentSessionIndex = (byte)currentSession.Configuration.Id,
             SessionCount = (byte)_configuration.Sessions.Count,
             ServerName = _configuration.Server.Name,
             Track = _configuration.Server.Track,
@@ -377,8 +395,7 @@ public class UdpPluginServer : BackgroundService
             AmbientTemperature = (byte)_weatherManager.CurrentWeather.TemperatureAmbient,
             RoadTemperature = (byte)_weatherManager.CurrentWeather.TemperatureRoad,
             WeatherGraphics = _weatherManager.CurrentWeather.Type.Graphics,
-            ElapsedMs = (int)(currentSession.StartTimeMilliseconds +
-                currentSession.SessionTimeMilliseconds - currentSession.Configuration.WaitTime)
+            ElapsedMs = (int)Math.Clamp(currentSession.SessionTimeMilliseconds, int.MinValue, int.MaxValue)
         });
     }
 
@@ -389,6 +406,7 @@ public class UdpPluginServer : BackgroundService
 
     private void OnClientDisconnected(ACTcpClient client, EventArgs args)
     {
+        DetachClient(client);
         SendPacket(new CarDisconnected
         {
             DriverName = client.Name,
@@ -397,6 +415,13 @@ public class UdpPluginServer : BackgroundService
             CarModel = client.EntryCar.Model,
             CarSkin = client.EntryCar.Skin,
         });
+    }
+
+    private void DetachClient(ACTcpClient client)
+    {
+        client.FirstUpdateSent -= OnClientFirstUpdate;
+        client.LapCompleted -= OnLapCompleted;
+        client.Collision -= OnClientEvent;
     }
 
     private void OnClientConnected(ACTcpClient client, EventArgs args)

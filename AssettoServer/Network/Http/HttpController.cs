@@ -60,6 +60,7 @@ public class HttpController : ControllerBase
     [HttpGet("/INFO")]
     public InfoResponse GetInfo()
     {
+        var session = _sessionManager.CurrentSession;
         InfoResponse responseObj = new InfoResponse
         {
             Cars = _cache.Cars,
@@ -75,11 +76,11 @@ public class HttpController : ControllerBase
             Pass = !string.IsNullOrEmpty(_configuration.Server.Password),
             Pickup = true,
             Pit = _configuration.Server.PitWindowEnd > 0,
-            Session = (int)_sessionManager.CurrentSession.Configuration.Type,
+            Session = (int)session.Configuration.Type,
             Port = _configuration.Server.UdpPort,
             SessionTypes = _cache.SessionTypes,
-            Timed = _configuration.Sessions.All(s => s.IsTimedRace),
-            TimeLeft = _sessionManager.CurrentSession.TimeLeftMilliseconds / 1000,
+            Timed = _configuration.HasTimedRace,
+            TimeLeft = session.TimeLeftMilliseconds / 1000,
             TimeOfDay = (int)WeatherUtils.SunAngleFromTicks(_weatherManager.CurrentDateTime.TimeOfDay.TickOfDay),
             Timestamp = 0,
             TPort = _configuration.Server.TcpPort,
@@ -143,6 +144,8 @@ public class HttpController : ControllerBase
             });
         }
         
+        var session = _sessionManager.CurrentSession;
+        int timeLeft = session.TimeLeftMilliseconds / 1000;
         DetailResponse responseObj = new DetailResponse
         {
             Cars = _cache.Cars,
@@ -158,11 +161,11 @@ public class HttpController : ControllerBase
             Pass = !string.IsNullOrEmpty(_configuration.Server.Password),
             Pickup = true,
             Pit = _configuration.Server.PitWindowEnd > 0,
-            Session = (int)_sessionManager.CurrentSession.Configuration.Type,
+            Session = (int)session.Configuration.Type,
             Port = _configuration.Server.UdpPort,
             SessionTypes = _cache.SessionTypes,
-            Timed = _configuration.Sessions.All(s => s.IsTimedRace),
-            TimeLeft = _sessionManager.CurrentSession.TimeLeftMilliseconds / 1000,
+            Timed = _configuration.HasTimedRace,
+            TimeLeft = timeLeft,
             TimeOfDay = (int)WeatherUtils.SunAngleFromTicks(_weatherManager.CurrentDateTime.TimeOfDay.TickOfDay),
             Timestamp = 0,
             TPort = _configuration.Server.TcpPort,
@@ -171,7 +174,7 @@ public class HttpController : ControllerBase
                 ? _configuration.Extra.LoadingImageUrls[Random.Shared.Next(0, _configuration.Extra.LoadingImageUrls.Count)]
                 : null,
             Players = new DetailResponsePlayerList { Cars = cars },
-            Until = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + _sessionManager.CurrentSession.TimeLeftMilliseconds / 1000,
+            Until = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + timeLeft,
             Content = await _contentProvider.GetContentAsync(ulongGuid),
             TrackBase = _configuration.Server.Track,
             City = _geoParamsManager.GeoParams.City,

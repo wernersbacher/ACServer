@@ -38,7 +38,7 @@ public class ServerConfiguration
     [IniField("SERVER", "RACE_PIT_WINDOW_START")] public short PitWindowStart { get; init; }
     [IniField("SERVER", "RACE_PIT_WINDOW_END")] public short PitWindowEnd { get; init; }
     [IniField("SERVER", "STABILITY_ALLOWED")] public bool StabilityAllowed { get; init; }
-    [IniField("SERVER", "RACE_OVER_TIME")] public int RaceOverTime { get; init; }
+    [IniField("SERVER", "RACE_OVER_TIME")] public int RaceOverTime { get; init; } = 60;
     [IniField("SERVER", "RESULT_SCREEN_TIME")] public int ResultScreenTime { get; init; } = 1;
     [IniField("SERVER", "TYRE_WEAR_RATE", Percent = true)] public float TyreConsumptionRate { get; init; }
     [IniField("SERVER", "MAX_CONTACTS_PER_KM", IgnoreParsingErrors = true)] public byte MaxContactsPerKm { get; init; }

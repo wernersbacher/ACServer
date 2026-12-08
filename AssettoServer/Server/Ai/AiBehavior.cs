@@ -366,9 +366,9 @@ public class AiBehavior : BackgroundService
         int maxRand = max * (max + 1) / 2;
         int rand = Random.Shared.Next(maxRand);
         int target = 0;
-        for (int i = max; i < maxRand; i += (i - 1))
+        for (int weight = max; weight > 1 && rand >= weight; weight--)
         {
-            if (rand < i) break;
+            rand -= weight;
             target++;
         }
 

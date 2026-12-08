@@ -14,11 +14,12 @@ public class HttpInfoCache : IHostedService
 {
     private readonly GeoParamsManager _geoParamsManager;
     private readonly EntryCarManager _entryCarManager;
+    private readonly ACServerConfiguration _configuration;
 
     public IReadOnlyList<string> Cars { get; private set; } = null!;
-    public IReadOnlyList<int> Durations { get; }
+    public IReadOnlyList<int> Durations => _configuration.Sessions.Select(s => s.AdvertisedDuration).ToArray();
     public string ServerName { get; }
-    public IReadOnlyList<int> SessionTypes { get; }
+    public IReadOnlyList<int> SessionTypes => _configuration.Sessions.Select(s => (int)s.Type).ToArray();
     public string Track { get; }
     public string PoweredBy { get; }
     public DetailResponseAssists Assists { get; }
@@ -30,8 +31,7 @@ public class HttpInfoCache : IHostedService
         _entryCarManager = entryCarManager;
         _geoParamsManager = geoParamsManager;
         
-        Durations = configuration.Sessions.Select(c => c.IsTimedRace ? c.Time * 60 : c.Laps).ToList();
-        SessionTypes = configuration.Sessions.Select(s => (int)s.Type).ToList();
+        _configuration = configuration;
         ServerName = configuration.Server.Name + (configuration.Extra.EnableServerDetails ? " ℹ" + configuration.Server.HttpPort : "");
         Track = configuration.Server.Track + (string.IsNullOrEmpty(configuration.Server.TrackConfig) ? null : "-" + configuration.Server.TrackConfig);
         PoweredBy = $"AssettoServer {configuration.ServerVersion}";

@@ -23,7 +23,8 @@ public partial class ACServerConfiguration
 {
     public ServerConfiguration Server { get; }
     public EntryList EntryList { get; }
-    public List<SessionConfiguration> Sessions { get; }
+    public List<SessionConfiguration> Sessions { get; private set; }
+    internal bool HasTimedRace => Sessions.Any(session => session.Type == SessionType.Race && session.IsTimedRace);
     [YamlIgnore] public string FullTrackName { get; }
     [YamlIgnore] public CSPTrackOptions CSPTrackOptions { get; }
     [YamlIgnore] public string WelcomeMessage { get; }
@@ -268,6 +269,13 @@ public partial class ACServerConfiguration
         }
 
         return sessions;
+    }
+
+    internal void UpdateSession(SessionConfiguration session)
+    {
+        var sessions = new List<SessionConfiguration>(Sessions);
+        sessions[session.Id] = session;
+        Sessions = sessions;
     }
 
     private void ApplyConfigurationFixes()

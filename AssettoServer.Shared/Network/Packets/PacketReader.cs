@@ -85,6 +85,7 @@ public struct PacketReader
         if (ReadPosition + bytesToRead > Buffer.Length)
         {
             Span<byte> tmp = stackalloc byte[bytesToRead];
+            tmp.Clear();
             slice.CopyTo(tmp);
             result = MemoryMarshal.Read<T>(tmp);
             ReadPosition += actualBytesRead;
@@ -116,36 +117,17 @@ public struct PacketReader
     {
         if (_readPacket)
             return 0;
-
         _readPacket = true;
 
-        int packetSize = 0;
-        if (_rcon)
-        {
-            if (await ReadBytesInternalAsync(Buffer.Slice(0, 4), cancellationToken))
-            {
-                packetSize = MemoryMarshal.Read<int>(Buffer.Span);
-            }
-        }
-        else
-        {
-            if (await ReadBytesInternalAsync(Buffer.Slice(0, 2), cancellationToken))
-            {
-                packetSize = MemoryMarshal.Read<ushort>(Buffer.Span);
-            }
-        }
-
-        if (packetSize > Buffer.Length)
-        {
-            Buffer.Span.Clear();
+        int headerSize = _rcon ? sizeof(int) : sizeof(ushort);
+        if (Buffer.Length < headerSize || !await ReadBytesInternalAsync(Buffer[..headerSize], cancellationToken))
             return 0;
-        }
 
-        SliceBuffer(packetSize);
+        int packetSize = _rcon ? MemoryMarshal.Read<int>(Buffer.Span) : MemoryMarshal.Read<ushort>(Buffer.Span);
+        if (packetSize <= 0 || packetSize > Buffer.Length - headerSize)
+            return 0;
 
-        await ReadBytesInternalAsync(Buffer, cancellationToken);
-
-        return packetSize;
+        return await ReadBytesInternalAsync(Buffer.Slice(headerSize, packetSize), cancellationToken) ? packetSize : 0;
     }
 
     public void SliceBuffer(int newSize)

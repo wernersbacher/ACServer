@@ -26,7 +26,7 @@ public class ACUdpServer : BackgroundService
     private readonly ushort _port;
     private readonly Socket _socket;
     
-    private readonly ConcurrentDictionary<SocketAddress, EntryCar> _endpointCars = new();
+    private readonly ConcurrentDictionary<SocketAddress, ACTcpClient> _endpointClients = new();
     private static readonly byte[] CarConnectResponse = [(byte)ACServerProtocol.CarConnect];
     private readonly byte[] _lobbyCheckResponse;
 
@@ -89,21 +89,40 @@ public class ACUdpServer : BackgroundService
     {
         try
         {
-            var packetReader = new PacketReader(null, buffer.AsMemory()[..size]);
+            if (size == 0)
+                return;
+
+            var packetReader = new PacketReader(null, buffer.AsMemory(0, size));
 
             var packetId = (ACServerProtocol)packetReader.Read<byte>();
 
             if (packetId == ACServerProtocol.CarConnect)
             {
+                if (size < 2)
+                    return;
+
                 int sessionId = packetReader.Read<byte>();
-                if (_entryCarManager.ConnectedCars.TryGetValue(sessionId, out EntryCar? car) && car.Client != null)
+                if (_entryCarManager.ConnectedCars.TryGetValue(sessionId, out EntryCar? car) &&
+                    car.Client is { IsDisconnectRequested: false } connectingClient)
                 {
-                    var clonedAddress = address.Clone();
-                    if (car.Client.TryAssociateUdp(clonedAddress))
+                    if (_endpointClients.TryGetValue(address, out var associated))
                     {
-                        _endpointCars[clonedAddress] = car;
-                        car.Client.Disconnecting += OnClientDisconnecting;
-                        
+                        if (associated == connectingClient)
+                            Send(address, CarConnectResponse, 0, CarConnectResponse.Length);
+                        return;
+                    }
+
+                    var endpoint = address.Clone();
+                    if (connectingClient.TryAssociateUdp(endpoint))
+                    {
+                        _endpointClients[endpoint] = connectingClient;
+                        connectingClient.Disconnecting += OnClientDisconnecting;
+                        if (connectingClient.IsDisconnectRequested)
+                        {
+                            OnClientDisconnecting(connectingClient, EventArgs.Empty);
+                            return;
+                        }
+
                         Send(address, CarConnectResponse, 0, CarConnectResponse.Length);
                     }
                 }
@@ -125,10 +144,9 @@ public class ACUdpServer : BackgroundService
                     Server.Steam.HandleIncomingPacket(data, remoteEp);
                 }
             }*/
-            else if (_endpointCars.TryGetValue(address, out var car))
+            else if (_endpointClients.TryGetValue(address, out var client) && !client.IsDisconnectRequested)
             {
-                var client = car.Client;
-                if (client == null) return;
+                var car = client.EntryCar;
                 
                 if (packetId == ACServerProtocol.SessionRequest)
                 {
@@ -176,9 +194,8 @@ public class ACUdpServer : BackgroundService
 
     private void OnClientDisconnecting(ACTcpClient sender, EventArgs args)
     {
-        if (sender.UdpEndpoint != null)
-        {
-            _endpointCars.TryRemove(sender.UdpEndpoint, out _);
-        }
+        sender.Disconnecting -= OnClientDisconnecting;
+        if (sender.UdpEndpoint is { } endpoint)
+            _endpointClients.TryRemove(new(endpoint, sender));
     }
 }

@@ -92,7 +92,7 @@ public class HandshakeResponse : IOutgoingNetworkPacket, IIncomingNetworkPacket
         writer.Write((ushort)CurrentSession.Laps);
 
         writer.Write(TrackGrip);
-        writer.Write(SessionId);
+        writer.Write(SpawnPosition);
         writer.Write(SessionTime);
 
         writer.Write(ChecksumCount);
@@ -161,7 +161,7 @@ public class HandshakeResponse : IOutgoingNetworkPacket, IIncomingNetworkPacket
         };
 
         TrackGrip = reader.Read<float>();
-        SessionId = reader.Read<byte>();
+        SpawnPosition = reader.Read<byte>();
         SessionTime = reader.Read<long>();
 
         ChecksumCount = reader.Read<byte>();

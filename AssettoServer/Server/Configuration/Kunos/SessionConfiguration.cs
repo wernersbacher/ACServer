@@ -14,6 +14,7 @@ public class SessionConfiguration : Session
     [IniField("IS_OPEN")] public IsOpenMode IsOpen { get; set; } = IsOpenMode.Open;
     [IniField("INFINITE")] public bool Infinite { get; set; }
     public bool IsTimedRace => Time > 0 && Laps == 0;
+    internal int AdvertisedDuration => Type == SessionType.Race && !IsTimedRace ? Laps : Time * 60;
 }
 
 public enum IsOpenMode : ushort
