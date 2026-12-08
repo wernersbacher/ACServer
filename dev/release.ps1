@@ -1,0 +1,264 @@
+<#
+.SYNOPSIS
+    Makes a release of the AssettoServer distribution: new version, changelog, git tag, carrier image built
+    locally and pushed to ghcr.io.
+
+.DESCRIPTION
+
+    1. checks: on master, no uncommitted changes to tracked files, not behind origin/master, Docker running, gh token
+       of wernersbacher with the package scopes (not in -DryRun)
+    2. version: the newest v* tag bumped by -Bump (the first release is v1.0.0), or -Version. Only tags vX.Y.Z of
+       this repository count; keep upstream's tags out of the clone (git config remote.upstream.tagOpt --no-tags)
+    3. CHANGELOG.md: the "## Unreleased" section becomes "## vX.Y.Z (date)" and is committed ("Release vX.Y.Z")
+    4. annotated tag vX.Y.Z
+    5. builds docker/acpitwall/Dockerfile from a clean checkout of the tag (git worktree), so uncommitted changes never
+       end up in it; the version goes to MinVer explicitly (VERSION), the commit into the OCI labels (REVISION), the
+       Steward bridge protocol is read from StewardAdjudicationBridge.cs (PROTOCOL);
+       tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z and :latest
+    6. pushes the image, then master and the tag atomically to origin
+    7. deletes old release images in the registry, keeping the newest -Keep
+    8. with -Pin: writes vX.Y.Z into <consumer checkout>/<version pin file> (not committed)
+
+
+    The gh token needs the scopes write:packages and delete:packages, once (gh auth refresh only works on the active
+    account):
+        gh auth switch --hostname github.com --user wernersbacher
+        gh auth refresh --hostname github.com --scopes write:packages,delete:packages
+
+.PARAMETER Bump
+    Which part of the version to raise: patch (default), minor or major.
+
+.PARAMETER Version
+    Exact version instead of -Bump, e.g. v1.2.0.
+
+.PARAMETER Keep
+    How many release images stay in the registry (default 3).
+
+.PARAMETER Pin
+    Path to an consumer checkout: after the release its <version pin file> is set to the new
+    version (commit it there yourself).
+
+.PARAMETER DryRun
+    Only show the version and build the image from HEAD locally (tagged :vX.Y.Z and :latest); no commit, tag, push or
+    pin. Tracked files may have uncommitted changes, they are not part of the image.
+
+.EXAMPLE
+    ./dev/release.ps1 -DryRun                                     # local build of the next version
+    ./dev/release.ps1 -Bump minor                                 # v1.0.1 -> v1.1.0
+#>
+param(
+    [ValidateSet('patch', 'minor', 'major')]
+    [string]$Bump = 'patch',
+    [string]$Version,
+    [ValidateRange(1, 50)]
+    [int]$Keep = 3,
+    [string]$Pin,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+$GitHubUser = 'wernersbacher'
+$Branch = 'master'
+$Image = 'ghcr.io/wernersbacher/acpitwall-assettoserver'
+$Package = 'acpitwall-assettoserver'
+$Platform = 'linux/amd64'
+$Dockerfile = 'docker/acpitwall/Dockerfile'
+$FirstVersion = 'v1.0.0'
+$SemVer = '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+# no named parameters on purpose: PowerShell would take a native flag like "-a" (git tag -a) as an abbreviation of one
+function Invoke-Native {
+    $Command, $Arguments = $args
+    & $Command @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Command $($Arguments -join ' ') failed (exit code $LASTEXITCODE)" }
+}
+
+function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
+
+function Get-NextVersion {
+    $tags = @(git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+    if ($tags.Count -eq 0) { return $FirstVersion }
+    $newest = $tags | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+    $v = [version]$newest.Substring(1)
+    if ($v.Major -lt 1) {
+        throw "The newest tag is $newest, an upstream tag: delete upstream's tags from this clone (git tag -d) and set git config remote.upstream.tagOpt --no-tags."
+    }
+    switch ($Bump) {
+        'major' { return "v$($v.Major + 1).0.0" }
+        'minor' { return "v$($v.Major).$($v.Minor + 1).0" }
+        default { return "v$($v.Major).$($v.Minor).$($v.Build + 1)" }
+    }
+}
+
+# --- checks ------------------------------------------------------------------------------------------------------
+Step 'Checks'
+$current = (git rev-parse --abbrev-ref HEAD).Trim()
+if ($current -ne $Branch) { throw "Releases are made from $Branch (current branch: $current)." }
+
+$dirty = @(git status --porcelain --untracked-files=no)
+if ($dirty.Count -gt 0 -and -not $DryRun) { throw "Tracked files have uncommitted changes: commit or stash them first.`n$($dirty -join "`n")" }
+
+$ahead = 0
+if (-not $DryRun) {
+    # only the branch: --tags would also fetch upstream's tags if someone pushed them to origin
+    Invoke-Native git fetch --quiet --no-tags origin $Branch
+    $behind = [int](git rev-list --count "HEAD..origin/$Branch")
+    if ($behind -gt 0) { throw "$Branch is $behind commit(s) behind origin/${Branch}: git pull first." }
+    $ahead = [int](git rev-list --count "origin/$Branch..HEAD")
+}
+
+docker info --format '{{.ServerVersion}}' *> $null
+if ($LASTEXITCODE -ne 0) { throw 'Docker is not running.' }
+
+$token = $null
+if (-not $DryRun) {
+    $token = (gh auth token --user $GitHubUser).Trim()
+    if (-not $token) { throw "No gh token for $GitHubUser (gh auth login)." }
+    $response = Invoke-WebRequest -Uri 'https://api.github.com/user' -Headers @{ Authorization = "Bearer $token" } -UseBasicParsing
+    $scopes = "$($response.Headers['X-OAuth-Scopes'])"
+    foreach ($scope in 'write:packages', 'delete:packages') {
+        if ($scopes -notmatch [regex]::Escape($scope)) {
+            throw "The gh token of $GitHubUser lacks the scope $scope. Once: gh auth switch --hostname github.com --user $GitHubUser, then gh auth refresh --hostname github.com --scopes write:packages,delete:packages, then switch back"
+        }
+    }
+}
+
+$pinPath = $null
+if ($Pin) {
+    $pinPath = Join-Path $Pin '<version pin file>'
+    if (-not (Test-Path (Split-Path -Parent $pinPath))) { throw "-Pin: $Pin is not an consumer checkout (no <pin folder>)." }
+}
+
+# Steward bridge protocol of this build, for the image label (the Dockerfile checks it against the source)
+$bridgeSource = [IO.File]::ReadAllText((Join-Path $root 'AssettoServer/Server/StewardAdjudicationBridge.cs'))
+$protocolMatch = [regex]::Match($bridgeSource, 'const string Protocol = "(\d+)"')
+if (-not $protocolMatch.Success) { throw 'Cannot find the Steward bridge protocol in StewardAdjudicationBridge.cs.' }
+$protocol = $protocolMatch.Groups[1].Value
+
+# --- version -----------------------------------------------------------------------------------------------------
+if ($Version) {
+    if ($Version -cnotmatch $SemVer) { throw "Version must look like v1.2.3 (got $Version)." }
+    if (-not $Version.StartsWith('v')) { $Version = "v$Version" }
+} else {
+    $Version = Get-NextVersion
+}
+if (git tag --list $Version) { throw "Tag $Version exists already." }
+
+$changelogPath = Join-Path $root 'CHANGELOG.md'
+$changelog = [IO.File]::ReadAllText($changelogPath)
+$unreleased = [regex]::new('(?m)^## Unreleased[ \t]*(?=\r?$)')
+if (-not $unreleased.IsMatch($changelog)) { throw 'CHANGELOG.md has no "## Unreleased" section: describe the release there first.' }
+$heading = "## $Version ($(Get-Date -Format 'yyyy-MM-dd'))"
+
+Write-Host ''
+Write-Host "Release $Version" -ForegroundColor Green
+Write-Host "  image:     ${Image}:$Version (+ latest), $Platform, Steward protocol $protocol"
+Write-Host "  changelog: '## Unreleased' becomes '$heading'"
+if ($ahead -gt 0) { Write-Host "  pushes:    $ahead local commit(s) of $Branch, plus the release" }
+if ($pinPath) { Write-Host "  pin:       $pinPath" }
+if ($dirty.Count -gt 0) { Write-Host "  note:      $($dirty.Count) uncommitted change(s) stay local and are not part of the image" }
+Write-Host ''
+
+# --- commit + tag ------------------------------------------------------------------------------------------------
+$committed = $false
+$tagged = $false
+$worktree = Join-Path ([IO.Path]::GetTempPath()) "acpitwall-assettoserver-release-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$released = $false
+try {
+    if (-not $DryRun) {
+        Step 'Changelog'
+        $changelog = $unreleased.Replace($changelog, $heading, 1)
+        [IO.File]::WriteAllText($changelogPath, $changelog)
+        # only CHANGELOG.md, whatever else is staged
+        Invoke-Native git commit --quiet -m "Release $Version" -- CHANGELOG.md
+        $committed = $true
+
+        Step "Tag $Version"
+        Invoke-Native git tag -a $Version -m "the consuming application AssettoServer $Version"
+        $tagged = $true
+    }
+
+    # --- build ---------------------------------------------------------------------------------------------------
+    $ref = if ($DryRun) { 'HEAD' } else { $Version }
+    $revision = (Invoke-Native git rev-parse "$ref^{commit}").Trim()
+    Step "Build ${Image}:$Version from a clean checkout of $ref ($revision)"
+    Invoke-Native git worktree add --quiet --detach $worktree $ref
+    $buildArgs = @('build', '--platform', $Platform, '--provenance=false', '--sbom=false',
+        '-f', (Join-Path $worktree $Dockerfile),
+        '--build-arg', "VERSION=$($Version.Substring(1))", '--build-arg', "REVISION=$revision",
+        '--build-arg', "PROTOCOL=$protocol",
+        '-t', "${Image}:$Version", '-t', "${Image}:latest")
+    if ($env:EXTRA_CA_CERT -and (Test-Path $env:EXTRA_CA_CERT)) {
+        $buildArgs += @('--secret', "id=ca_cert,src=$env:EXTRA_CA_CERT")
+    }
+    Invoke-Native docker @buildArgs $worktree
+
+    if ($DryRun) {
+        Write-Host ''
+        Write-Host "Dry run: built ${Image}:$Version locally; nothing committed, tagged, pushed or pinned." -ForegroundColor Green
+        Write-Host "  try it: docker volume create as-try; docker run --rm --read-only --network none --cap-drop ALL -v as-try:/target ${Image}:$Version"
+        return
+    }
+
+    # --- push image ----------------------------------------------------------------------------------------------
+    Step 'Push image'
+    $token | docker login ghcr.io --username $GitHubUser --password-stdin
+    if ($LASTEXITCODE -ne 0) { throw 'docker login ghcr.io failed.' }
+    Invoke-Native docker push --quiet "${Image}:$Version"
+    Invoke-Native docker push --quiet "${Image}:latest"
+    $released = $true
+} catch {
+    if (-not $released -and -not $DryRun) {
+        Write-Host "Release failed, undoing the release commit and tag: $_" -ForegroundColor Red
+        if ($tagged) { git tag -d $Version | Out-Null }
+        if ($committed) { git reset --quiet --keep HEAD~1 }
+    }
+    throw
+} finally {
+    if (Test-Path $worktree) { git worktree remove --force $worktree }
+}
+
+# --- push git ----------------------------------------------------------------------------------------------------
+# From here on the image is in the registry: a failure only needs the command to be repeated.
+Step "Push $Branch and tag"
+$refs = @($Branch, "refs/tags/$Version")
+git push --atomic --no-follow-tags origin @refs
+if ($LASTEXITCODE -ne 0) {
+    throw "The image is pushed, but git push failed. Repeat: git push --atomic --no-follow-tags origin $($refs -join ' ')"
+}
+
+# --- clean up the registry ---------------------------------------------------------------------------------------
+Step "Clean up the registry (keep $Keep releases)"
+try {
+    $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
+    $versionsUrl = "https://api.github.com/user/packages/container/$Package/versions"
+    $all = @(for ($page = 1; ; $page++) {
+        $response = Invoke-RestMethod -Uri "${versionsUrl}?per_page=100&page=$page" -Headers $headers
+        $response | Write-Output
+        if ($response.Count -lt 100) { break }
+    })
+    $releases = @($all | Where-Object { @($_.metadata.container.tags | Where-Object { $_ -cmatch $SemVer }).Count -gt 0 } |
+        Sort-Object { [datetime]$_.created_at } -Descending)
+    $delete = @($releases | Select-Object -Skip $Keep | Where-Object { 'latest' -notin $_.metadata.container.tags })
+    foreach ($v in $delete) {
+        Write-Host "  delete $($v.metadata.container.tags -join ', ')"
+        Invoke-RestMethod -Method Delete -Uri "$versionsUrl/$($v.id)" -Headers $headers | Out-Null
+    }
+    if ($delete.Count -eq 0) { Write-Host '  nothing to delete' }
+} catch {
+    Write-Host "Registry clean-up failed (the release itself is done): $_" -ForegroundColor Yellow
+}
+
+# --- pin in the consumer --------------------------------------------------------------------------------------------
+if ($pinPath) {
+    Step "Pin $Version in the consumer"
+    [IO.File]::WriteAllText($pinPath, "$Version`n")
+    Write-Host "  wrote $pinPath (not committed)"
+}
+
+Write-Host ''
+Write-Host "Released $Version." -ForegroundColor Green
+if ($pinPath) { Write-Host "Commit the pin in the consuming application: git -C $Pin commit -m 'Pin AssettoServer $Version' -- <version pin file>" }
