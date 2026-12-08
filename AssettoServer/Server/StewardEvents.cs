@@ -32,6 +32,23 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public float? X { get; init; }
     public float? Y { get; init; }
     public float? Z { get; init; }
+    /// <summary>drs_crossing: the zone (index in drs_zones.ini) and its detection point (normalised spline position).</summary>
+    public int? Zone { get; init; }
+    public float? Detection { get; init; }
+    /// <summary>drs_crossing: the car that crossed the detection point last before and how much earlier (both absent: no car within 60 s).</summary>
+    public int? AheadCarId { get; init; }
+    public double? GapMs { get; init; }
+    /// <summary>wrong_way: how long the car had driven backwards when it was reported.</summary>
+    public long? DurationMs { get; init; }
+    /// <summary>wrong_way: the car's normalised spline position.</summary>
+    public float? Spline { get; init; }
+    /// <summary>jump: where the car landed (X, Y, Z are where it was), its speed after, the time between both updates and the kind of landing (pits, track, unknown).</summary>
+    public float? ToX { get; init; }
+    public float? ToY { get; init; }
+    public float? ToZ { get; init; }
+    public float? SpeedAfterKmh { get; init; }
+    public long? StepMs { get; init; }
+    public string? Landing { get; init; }
 
     public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
 }
@@ -45,9 +62,15 @@ internal static class StewardEventKinds
     public const string CarReset = "car_reset";
     public const string PitTeleport = "pit_teleport";
     public const string Collision = "collision";
+    /// <summary>A car crossed the detection point of a DRS zone (<see cref="StewardPositionTracker"/>).</summary>
+    public const string DrsCrossing = "drs_crossing";
+    /// <summary>A car drove the wrong way for some seconds.</summary>
+    public const string WrongWay = "wrong_way";
+    /// <summary>A car moved between two position updates far more than it can have driven.</summary>
+    public const string Jump = "jump";
 
     /// <summary>What this build reports, sent with every poll (eventCapabilities) so ACPitwall asks only for these.</summary>
-    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision];
+    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision, DrsCrossing, WrongWay, Jump];
 }
 
 internal static class StewardEventReasons
@@ -81,6 +104,7 @@ internal sealed class StewardEventQueue
     private volatile HashSet<string> _wanted = new(StringComparer.Ordinal);
     private TaskCompletionSource _signal = NewSignal();
     private int _dropped;
+    private int _wantedVersion;
 
     public StewardEventQueue(int capacity = DefaultCapacity)
     {
@@ -101,6 +125,9 @@ internal sealed class StewardEventQueue
 
     public bool IsWanted(string kind) => _wanted.Contains(kind);
 
+    /// <summary>Changes whenever the wanted kinds change, so a caller on a hot path can cache <see cref="IsWanted"/>.</summary>
+    public int WantedVersion => Volatile.Read(ref _wantedVersion);
+
     /// <summary>
     /// Sets the kinds ACPitwall asks for (the "events" of a poll answer); kinds this build does not know are ignored.
     /// Queued events of kinds no longer wanted are dropped (not counted).
@@ -111,6 +138,7 @@ internal sealed class StewardEventQueue
         lock (_lock)
         {
             _wanted = wanted;
+            Interlocked.Increment(ref _wantedVersion);
             if (_events.Count == 0)
                 return;
             var kept = _events.Where(e => wanted.Contains(e.Kind)).ToArray();
@@ -184,6 +212,7 @@ internal sealed class StewardEventQueue
         lock (_lock)
         {
             _wanted = new HashSet<string>(StringComparer.Ordinal);
+            Interlocked.Increment(ref _wantedVersion);
             _events.Clear();
             _dropped = 0;
         }

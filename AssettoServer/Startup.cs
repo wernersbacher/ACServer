@@ -93,6 +93,7 @@ public class Startup
         // the server events for ACPitwall's Steward (only the kinds ACPitwall asks for over the command channel)
         builder.RegisterType<StewardEventQueue>().AsSelf().SingleInstance();
         builder.RegisterType<ServerStewardEventSource>().AsSelf().SingleInstance().AutoActivate();
+        builder.RegisterType<ServerStewardPositionMonitor>().AsSelf().SingleInstance().AutoActivate();
         builder.RegisterType<StewardEventStream>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<GeoParamsManager>().AsSelf().As<IHostedService>().SingleInstance();
         

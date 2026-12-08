@@ -123,6 +123,33 @@ public class StewardEventQueueTests
         Assert.That(resetJson.RootElement.GetProperty("reason").GetString(), Is.EqualTo("reset"));
         Assert.That(resetJson.RootElement.GetProperty("z").GetSingle(), Is.EqualTo(3));
     }
+
+    [Test]
+    public void ThePositionEventsCarryTheirPayload()
+    {
+        var crossing = Event(StewardEventKinds.DrsCrossing) with { Zone = 1, Detection = 0.25f, AheadCarId = 3, GapMs = 612.5 };
+        using var crossingJson = JsonDocument.Parse(JsonSerializer.Serialize(crossing, StewardCommandJson.Options));
+        var root = crossingJson.RootElement;
+        Assert.That(root.GetProperty("zone").GetInt32(), Is.EqualTo(1));
+        Assert.That(root.GetProperty("detection").GetSingle(), Is.EqualTo(0.25f));
+        Assert.That(root.GetProperty("aheadCarId").GetInt32(), Is.EqualTo(3));
+        Assert.That(root.GetProperty("gapMs").GetDouble(), Is.EqualTo(612.5));
+
+        var alone = Event(StewardEventKinds.DrsCrossing) with { Zone = 0, Detection = 0.5f };
+        using var aloneJson = JsonDocument.Parse(JsonSerializer.Serialize(alone, StewardCommandJson.Options));
+        Assert.That(aloneJson.RootElement.TryGetProperty("gapMs", out _), Is.False, "no car ahead: no gap");
+
+        var jump = Event(StewardEventKinds.Jump).WithPosition(new System.Numerics.Vector3(1, 2, 3)) with
+            { ToX = 4, ToY = 5, ToZ = 6, SpeedKmh = 120, SpeedAfterKmh = 0, StepMs = 50, Landing = StewardPositionTracker.LandingPits };
+        using var jumpJson = JsonDocument.Parse(JsonSerializer.Serialize(jump, StewardCommandJson.Options));
+        Assert.That(jumpJson.RootElement.GetProperty("toZ").GetSingle(), Is.EqualTo(6));
+        Assert.That(jumpJson.RootElement.GetProperty("landing").GetString(), Is.EqualTo("pits"));
+        Assert.That(jumpJson.RootElement.GetProperty("stepMs").GetInt64(), Is.EqualTo(50));
+
+        var wrongWay = Event(StewardEventKinds.WrongWay) with { DurationMs = 3000, SpeedKmh = 40, Spline = 0.4f };
+        using var wrongWayJson = JsonDocument.Parse(JsonSerializer.Serialize(wrongWay, StewardCommandJson.Options));
+        Assert.That(wrongWayJson.RootElement.GetProperty("durationMs").GetInt64(), Is.EqualTo(3000));
+    }
 }
 
 public class StewardEventStreamTests

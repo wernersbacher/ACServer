@@ -4,7 +4,7 @@ The bridge connects AssettoServer to the ACPitwall instance that started it. Pro
 
 - `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result (unchanged from protocol 1).
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
-- `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions), only the kinds ACPitwall asks for over the command channel.
+- `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps), only the kinds ACPitwall asks for over the command channel.
 
 ## Start-up and security
 
@@ -91,7 +91,7 @@ Every poll of the command channel carries two more lists:
 ```json
 POST /commands
 {"results": [], "capabilities": [...],
- "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision"],
+ "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision", "drs_crossing", "wrong_way", "jump"],
  "events": ["tyre_compound", "jump_start"]}
 ```
 
@@ -119,6 +119,19 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 | `car_reset` | `reason` (`reset`), `x`/`y`/`z` (where the car was) | the car was reset on track (CSP reset request or `/reset`) |
 | `pit_teleport` | `reason` (`admin`, `steward`, `fall`, `session_request`, `plugin`), `x`/`y`/`z` (where the car was) | the server sent the car the session again, which puts it into its pit box (`/pit`, ACPitwall's `pit`/`disqualify`, a fall through the world, a client in another session type, a plugin) |
 | `collision` | `otherCarId` (absent: the environment), `speedKmh`, `x`/`y`/`z` | a collision the client reported |
+| `drs_crossing` | `zone` (index of the zone in `drs_zones.ini`), `detection` (its detection point), `aheadCarId` and `gapMs` (both absent: no car crossed it within 60 s before) | the car crossed the detection point of a DRS zone; `serverTimeMs` is the moment of the crossing (see Positions) |
+| `wrong_way` | `durationMs`, `speedKmh`, `spline`, `x`/`y`/`z` | the car drove backwards along the track for some seconds (once per episode) |
+| `jump` | `x`/`y`/`z` (where it was), `toX`/`toY`/`toZ` (where it landed), `speedKmh` (before), `speedAfterKmh`, `stepMs`, `landing` (`pits`, `track`, `unknown`) | the car moved between two position updates far more than it can have driven |
+
+### Positions
+
+`drs_crossing`, `wrong_way` and `jump` come from the position updates of the cars at the full client rate (`StewardPositionTracker`), which acServer's UDP plugin protocol only hands out throttled to its real time position interval. They are evaluated only while ACPitwall asks for at least one of them, with per car state in arrays sized at the start (an update allocates nothing; about 150 ns per update with every check on, `StewardPositionTrackerTests.BenchmarkAnUpdateAllocatesNothingAndIsCheap`). Times are the sample times of the client mapped to the server clock (the position update's timestamp plus the car's clock offset), so network jitter does not distort them.
+
+- **DRS crossings**: the detection points of the zones AssettoServer loaded from the track's `drs_zones.ini` (none with `EnableGlobalDrs`). ACPitwall replaces that file for events without DRS by one with a tiny zone (shorter than 0.001 of a lap), which is skipped, so such a run reports no crossings. The time of a crossing is interpolated linearly between the two updates around it; the gap is the time since the latest earlier crossing of the same point by any other car (lapped cars included) within 60 s. A crossing is sent 300 ms after it happened, so a car ahead whose update about the same moment arrived a little later still counts. No crossing is taken from a step that cannot be trusted: one longer than 3 s, a spline step of more than 0.1 laps, a step backwards in time, and a jump.
+- **Wrong way**: the spline position going down while the car is faster than 20 km/h, for 3 s in total; one event per episode, a new one after 3 s of driving forwards. A spin (a moment backwards) or reversing slowly is no wrong way.
+- **Jumps**: a step whose horizontal distance is longer than 1.5 times what the car can have driven at the faster of both speeds plus 15 m (steps over 3 s are not judged). `landing` says where it ended: the server learns the pit box of each car where it stands still within 10 s after it was put there (joining outside a race, a new practice or qualifying session, every teleport to the pits); within 12 m of the car's own box it is `pits`, elsewhere `track`; with its own box unknown, within 25 m of another car's box `pits`, else `unknown`. A reset or a teleport to the pits AssettoServer did itself is also reported as `car_reset` or `pit_teleport`; both describe the same move.
+
+The pit lane is not evaluated: the server does not know where it is. The game knows it from the track's 3D model (the pit lane surfaces), which AssettoServer does not load, and the AI line `pit_lane.ai` only describes a line through the pit lane, not where it starts and ends next to the track; pit lane speeding stays a matter of the client app.
 
 ### Delivery
 

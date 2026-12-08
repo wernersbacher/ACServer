@@ -61,6 +61,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     /// Fires when a position update is received.
     /// </summary>
     public event EventHandlerIn<EntryCar, PositionUpdateIn>? PositionUpdateReceived;
+    /// <summary>Fires after an accepted position update was applied to <see cref="Status"/> (ACPitwall's position checks, <see cref="ServerStewardPositionMonitor"/>).</summary>
+    internal event Action<EntryCar>? PositionUpdateApplied;
         
     /// <summary>
     /// Fires when the state of this car is reset, usually when a new player connects.
@@ -262,6 +264,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         Status.PerformanceDelta = positionUpdate.PerformanceDelta;
         Status.Gas = positionUpdate.Gas;
         Status.NormalizedPosition = positionUpdate.NormalizedPosition;
+
+        PositionUpdateApplied?.Invoke(this);
     }
 
     public bool GetPositionUpdateForCar(EntryCar toCar, out PositionUpdateOut positionUpdateOut)
