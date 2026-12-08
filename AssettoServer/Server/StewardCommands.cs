@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -79,11 +80,18 @@ internal static class StewardCommandErrors
     public const string Busy = "busy";
 }
 
+/// <summary>The JSON of the bridge (POST /commands and /events).</summary>
 internal static class StewardCommandJson
 {
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        // The default encoder escapes " & ' + < > ` (and all non-ASCII) as \u00XX, six bytes each, to keep JSON safe to
+        // embed in HTML. This JSON only ever goes to ACPitwall over loopback as an application/json body and is never put
+        // into a page, so that escaping buys nothing; app messages (form bodies full of & and +) would grow up to six-fold
+        // and batches could pass ACPitwall's body limit. The relaxed encoder still escapes what JSON requires (quote,
+        // backslash, control characters).
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 }
 

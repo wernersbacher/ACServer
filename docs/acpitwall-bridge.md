@@ -99,7 +99,7 @@ POST /commands
  "events": ["tyre_compound", "jump_start"]}
 ```
 
-`eventCapabilities` are the kinds this build reports, `events` the kinds it reports now (the last `events` ACPitwall named, empty at first). A `200` answer whose `events` field is present sets the kinds (only those in `eventCapabilities` count; an empty list stops them); a `204` or an answer without `events` keeps them. ACPitwall answers at once (`200`, maybe without commands) when the kinds it wants, narrowed to `eventCapabilities`, differ from `events`, so the first poll of a run sets them. An older ACPitwall never names any kind; an older AssettoServer sends neither list and is never asked for events.
+`eventCapabilities` are the kinds this build reports, `events` the kinds it reports now (the last `events` ACPitwall named, empty at first). A `200` answer whose `events` field is present sets the kinds (only those in `eventCapabilities` count; an empty list stops them); a `204` or an answer without `events` keeps them. ACPitwall answers at once (`200`, maybe without commands) when the kinds it wants, narrowed to `eventCapabilities`, differ from `events`, so the first poll of a run sets them. An older ACPitwall never names any kind; an older AssettoServer sends neither list and is never asked for events. Once ACPitwall refused `POST /events` (`401`, `404`, `405`, `409`), the events are off for the run: `eventCapabilities` and `events` are empty from then on and an answer naming kinds changes nothing.
 
 ### POST /events
 
@@ -112,7 +112,7 @@ POST /events
 
 Same headers as the other requests. ACPitwall answers `204` (also for events it ignores: unknown kinds, other sessions, cars without that driver), `400`/`413` for a body it cannot read, `401` and `409` as above.
 
-Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the driver, a string), `session` (the session number of `POST /finish`: ACPitwall drops events of another session), `sessionIndex` (index of the session in the configuration), `serverTimeMs` (milliseconds since the server started, monotonic) and `wallTimeMs` (Unix milliseconds). Events of cars without a connected driver are not sent.
+Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the driver, a string), `session` (the session number of `POST /finish`: ACPitwall drops events of another session), `sessionIndex` (index of the session in the configuration), `serverTimeMs` (milliseconds since the server started, monotonic) and `wallTimeMs` (Unix milliseconds). Events of cars without a connected driver are not sent. A number field the client sent as NaN or infinity (JSON has neither) is left out, as if unknown.
 
 | kind | payload | when |
 | --- | --- | --- |
@@ -140,7 +140,9 @@ The pit lane is not evaluated: the server does not know where it is. The game kn
 
 ### Delivery
 
-The events are queued without ever blocking the game loop: at most 1024 wait; when the queue is full the oldest is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `400` or `413` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
+The events are queued without ever blocking the game loop: at most 1024 wait; when the queue is full the oldest is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once, in a body of at most 512 KiB (more events wait for the next batch). The JSON escapes only what JSON requires (quote, backslash, control characters), not `&`, `+`, `<`, `>`, `'` or `` ` ``. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `413` sends the same events again in batches of half the size (a single event that is still too large is dropped); a `400` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. `dropped` counts every event lost since the last batch ACPitwall took: dropped by the full queue, in a batch answered `400` or `413`, or one that could not be written as JSON.
+
+The kinds a client causes by what it sends (`tyre_compound`, `mandatory_pit`, `jump_start`, `sector_split`, `collision` and the `pit_teleport` with `session_request`) are limited per car, so one client cannot push the events of other cars out of the queue: a token bucket of 32 events, refilled by 4 per second; `tyre_compound` and `mandatory_pit` only when the value changes within the bridge session (the first report of a driver and of a new session always goes); a `pit_teleport` with `session_request` at most every 5 s. What is over the limit is not sent and not counted in `dropped` (debug log only). Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
 
 ## App messages
 

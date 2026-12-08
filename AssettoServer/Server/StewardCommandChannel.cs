@@ -48,44 +48,67 @@ internal sealed class StewardCommandChannel : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var appMessages = _executor.AppMessages;
-            var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.Offered(appMessages), stoppingToken,
-                StewardEventKinds.Reported(appMessages), _events.Wanted);
-            switch (poll.Status)
+            try
             {
-                case StewardPollStatus.Disabled:
-                    return;
-                case StewardPollStatus.ProtocolMismatch:
-                    Log.Error("ACPitwall refused the command channel: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Live commands are off for this run; update AssettoServer or ACPitwall so their protocols match",
-                        StewardAdjudicationBridge.Protocol);
-                    return;
-                case StewardPollStatus.Refused:
-                    Log.Error("ACPitwall refused the command channel (HTTP {Status}). Live commands are off for this run", poll.HttpStatus);
-                    return;
-                case StewardPollStatus.Failed:
-                    // the results are handed in again with the next poll; ACPitwall ignores those it already has
-                    try
-                    {
-                        await _delay(retryDelay, stoppingToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
+                var appMessages = _executor.AppMessages;
+                // once the events are stopped for the run (ACPitwall refused them) this build reports no kinds, so
+                // ACPitwall does not ask for them again (it answers at once while the kinds differ)
+                IReadOnlyList<string> eventKinds = _events.Stopped ? [] : StewardEventKinds.Reported(appMessages);
+                var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.Offered(appMessages), stoppingToken,
+                    eventKinds, _events.Wanted);
+                switch (poll.Status)
+                {
+                    case StewardPollStatus.Disabled:
                         return;
-                    }
-                    retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, MaxRetryDelay.Ticks));
-                    continue;
-            }
+                    case StewardPollStatus.ProtocolMismatch:
+                        Log.Error("ACPitwall refused the command channel: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Live commands are off for this run; update AssettoServer or ACPitwall so their protocols match",
+                            StewardAdjudicationBridge.Protocol);
+                        return;
+                    case StewardPollStatus.Refused:
+                        Log.Error("ACPitwall refused the command channel (HTTP {Status}). Live commands are off for this run", poll.HttpStatus);
+                        return;
+                    case StewardPollStatus.Failed:
+                        // the results are handed in again with the next poll; ACPitwall ignores those it already has
+                        await _delay(retryDelay, stoppingToken);
+                        retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, MaxRetryDelay.Ticks));
+                        continue;
+                }
 
-            retryDelay = MinRetryDelay;
-            if (poll.Events != null)
+                retryDelay = MinRetryDelay;
+                if (poll.Events != null)
+                {
+                    _events.SetWanted(poll.Events);
+                    Log.Debug("ACPitwall asks for the server events {Events}", string.Join(", ", _events.Wanted));
+                }
+
+                var next = new List<StewardCommandResult>(poll.Commands.Length);
+                foreach (var command in poll.Commands)
+                    next.Add(await _executor.ExecuteAsync(command));
+                results = next;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                _events.SetWanted(poll.Events);
-                Log.Debug("ACPitwall asks for the server events {Events}", string.Join(", ", _events.Wanted));
+                return;
             }
-
-            results = [];
-            foreach (var command in poll.Commands)
-                results.Add(await _executor.ExecuteAsync(command));
+            catch (Exception ex)
+            {
+                // never let the channel die (an exception here would stop the host): poll again after a pause; a command
+                // ACPitwall sends again gets the result the executor remembers
+                Log.Error(ex, "ACPitwall command channel failed unexpectedly");
+                try
+                {
+                    await _delay(retryDelay, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    // the pause itself failed: go on without it
+                }
+                retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, MaxRetryDelay.Ticks));
+            }
         }
     }
 }

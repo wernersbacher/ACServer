@@ -118,6 +118,11 @@ public sealed class StewardAdjudicationBridge : IDisposable
             Log.Warning("ACPitwall stewardship finalization failed for session {Session}: {Error}", session, ex.GetType().Name);
             return null;
         }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "ACPitwall stewardship finalization failed unexpectedly for session {Session}", session);
+            return null;
+        }
     }
 
     /// <summary>
@@ -171,22 +176,81 @@ public sealed class StewardAdjudicationBridge : IDisposable
             Log.Debug("ACPitwall command channel poll failed: {Error}", ex.GetType().Name);
             return new StewardPoll(StewardPollStatus.Failed, []);
         }
+        catch (Exception ex)
+        {
+            // never let anything unexpected end the channel (and with it the host): poll again after a pause
+            Log.Warning(ex, "ACPitwall command channel poll failed unexpectedly");
+            return new StewardPoll(StewardPollStatus.Failed, []);
+        }
     }
 
     /// <summary>
     /// Hands a batch of server events to ACPitwall (POST /events). dropped is the number of events the queue dropped since
     /// the last batch went out.
     /// </summary>
-    internal async Task<StewardEventsStatus> PostEventsAsync(IReadOnlyList<StewardEvent> events, int dropped, CancellationToken stoppingToken)
+    internal Task<StewardEventsStatus> PostEventsAsync(IReadOnlyList<StewardEvent> events, int dropped, CancellationToken stoppingToken)
+    {
+        var encoded = new byte[events.Count][];
+        for (var i = 0; i < events.Count; i++)
+        {
+            if (EncodeEvent(events[i]) is not { } bytes)
+                return Task.FromResult(new StewardEventsStatus(StewardPollStatus.Rejected));
+            encoded[i] = bytes;
+        }
+
+        return PostEncodedEventsAsync(encoded, dropped, stoppingToken);
+    }
+
+    /// <summary>The JSON of one event, null if it cannot be written (nothing of it goes out).</summary>
+    internal static byte[]? EncodeEvent(StewardEvent evt)
+    {
+        try
+        {
+            return JsonSerializer.SerializeToUtf8Bytes(evt.Sanitized(), StewardCommandJson.Options);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("A server event for ACPitwall ({Kind}, car {CarId}) cannot be written as JSON and is dropped: {Error}", evt.Kind, evt.CarId, ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>The body of POST /events from the JSON of the events.</summary>
+    internal static byte[] EventsBody(IReadOnlyList<byte[]> events, int dropped)
+    {
+        var size = 32;
+        foreach (var e in events)
+            size += e.Length + 1;
+        var body = new System.IO.MemoryStream(size);
+        body.Write("{\"events\":["u8);
+        for (var i = 0; i < events.Count; i++)
+        {
+            if (i > 0)
+                body.WriteByte((byte)',');
+            body.Write(events[i]);
+        }
+        body.Write("],\"dropped\":"u8);
+        body.Write(System.Text.Encoding.ASCII.GetBytes(dropped.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        body.WriteByte((byte)'}');
+        return body.ToArray();
+    }
+
+    /// <summary>The size of the body of POST /events without the events: the envelope and the dropped count.</summary>
+    internal const int EventsEnvelopeBytes = 40;
+
+    /// <summary>Like <see cref="PostEventsAsync"/> with the events already written as JSON (<see cref="EncodeEvent"/>).</summary>
+    internal async Task<StewardEventsStatus> PostEncodedEventsAsync(IReadOnlyList<byte[]> events, int dropped, CancellationToken stoppingToken)
     {
         if (_http == null)
             return new StewardEventsStatus(StewardPollStatus.Disabled);
 
         try
         {
+            var content = new ByteArrayContent(EventsBody(events, dropped));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             using var request = new HttpRequestMessage(HttpMethod.Post, _events)
             {
-                Content = JsonContent.Create(new StewardEventsRequest(events, dropped), options: StewardCommandJson.Options)
+                Content = content
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
             request.Headers.Add(ProtocolHeader, Protocol);
@@ -200,8 +264,9 @@ public sealed class StewardAdjudicationBridge : IDisposable
                 HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed =>
                     new StewardEventsStatus(StewardPollStatus.Refused, (int)response.StatusCode),
                 // a batch ACPitwall cannot read would fail again: dropped, not retried
-                HttpStatusCode.BadRequest or HttpStatusCode.RequestEntityTooLarge =>
-                    new StewardEventsStatus(StewardPollStatus.Rejected, (int)response.StatusCode),
+                HttpStatusCode.BadRequest => new StewardEventsStatus(StewardPollStatus.Rejected, (int)response.StatusCode),
+                // too large for ACPitwall: sent again in smaller batches
+                HttpStatusCode.RequestEntityTooLarge => new StewardEventsStatus(StewardPollStatus.TooLarge, (int)response.StatusCode),
                 _ when response.IsSuccessStatusCode => new StewardEventsStatus(StewardPollStatus.Ok, (int)response.StatusCode),
                 _ => new StewardEventsStatus(StewardPollStatus.Failed, (int)response.StatusCode)
             };
@@ -215,6 +280,12 @@ public sealed class StewardAdjudicationBridge : IDisposable
             Log.Debug("ACPitwall server events failed: {Error}", ex.GetType().Name);
             return new StewardEventsStatus(StewardPollStatus.Failed);
         }
+        catch (Exception ex)
+        {
+            // never let anything unexpected end the sender (and with it the host): try again after a pause
+            Log.Warning(ex, "ACPitwall server events failed unexpectedly");
+            return new StewardEventsStatus(StewardPollStatus.Failed);
+        }
     }
 
     public void Dispose() => _http?.Dispose();
@@ -223,8 +294,6 @@ public sealed class StewardAdjudicationBridge : IDisposable
 
     private sealed record StewardPollRequest(IReadOnlyList<StewardCommandResult> Results, IReadOnlyList<string> Capabilities,
         IReadOnlyList<string> EventCapabilities, IReadOnlyList<string> Events);
-
-    private sealed record StewardEventsRequest(IReadOnlyList<StewardEvent> Events, int Dropped);
 
     private sealed record StewardPollResponse(StewardCommand?[]? Commands, string[]? Events);
 }
@@ -242,8 +311,10 @@ internal enum StewardPollStatus
     ProtocolMismatch,
     /// <summary>ACPitwall refused the channel (HTTP 401, 404, 405): the channel stops.</summary>
     Refused,
-    /// <summary>ACPitwall could not read a batch of events (HTTP 400, 413): the batch is dropped, not retried.</summary>
-    Rejected
+    /// <summary>ACPitwall could not read a batch of events (HTTP 400), or it could not be written: the batch is dropped, not retried.</summary>
+    Rejected,
+    /// <summary>The batch of events was too large for ACPitwall (HTTP 413): it is split and sent again.</summary>
+    TooLarge
 }
 
 internal sealed record StewardEventsStatus(StewardPollStatus Status, int HttpStatus = 0);

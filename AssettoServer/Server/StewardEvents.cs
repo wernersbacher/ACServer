@@ -53,6 +53,28 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public string? Payload { get; init; }
 
     public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
+
+    /// <summary>
+    /// The event without non-finite numbers: positions and speeds come from the clients, which may send NaN or infinity,
+    /// and JSON has no such numbers (System.Text.Json refuses to write them). Such a field is left out, as if unknown.
+    /// </summary>
+    public StewardEvent Sanitized()
+    {
+        if (Finite(SpeedKmh) && Finite(X) && Finite(Y) && Finite(Z) && Finite(Detection) && Finite(GapMs) && Finite(Spline) &&
+            Finite(ToX) && Finite(ToY) && Finite(ToZ) && Finite(SpeedAfterKmh))
+            return this;
+
+        return this with
+        {
+            SpeedKmh = OrNull(SpeedKmh), X = OrNull(X), Y = OrNull(Y), Z = OrNull(Z), Detection = OrNull(Detection), GapMs = OrNull(GapMs),
+            Spline = OrNull(Spline), ToX = OrNull(ToX), ToY = OrNull(ToY), ToZ = OrNull(ToZ), SpeedAfterKmh = OrNull(SpeedAfterKmh)
+        };
+    }
+
+    private static bool Finite(float? value) => value is not { } v || float.IsFinite(v);
+    private static bool Finite(double? value) => value is not { } v || double.IsFinite(v);
+    private static float? OrNull(float? value) => Finite(value) ? value : null;
+    private static double? OrNull(double? value) => Finite(value) ? value : null;
 }
 
 internal static class StewardEventKinds
@@ -106,7 +128,8 @@ internal static class StewardEventReasons
 /// <summary>
 /// The events waiting for <see cref="StewardEventStream"/>. Adding never blocks and never fails: an event of a kind
 /// ACPitwall did not ask for is dropped silently, and when the queue is full the oldest event is dropped and counted
-/// (handed to ACPitwall with the next batch). Safe for concurrent use; the game loop only ever calls <see cref="Add"/>.
+/// (handed to ACPitwall with the next batch). Non-finite numbers are left out of every event (<see cref="StewardEvent.Sanitized"/>).
+/// Safe for concurrent use; the game loop only ever calls <see cref="Add"/>.
 /// </summary>
 internal sealed class StewardEventQueue
 {
@@ -119,6 +142,7 @@ internal sealed class StewardEventQueue
     private TaskCompletionSource _signal = NewSignal();
     private int _dropped;
     private int _wantedVersion;
+    private volatile bool _stopped;
 
     public StewardEventQueue(int capacity = DefaultCapacity)
     {
@@ -144,13 +168,16 @@ internal sealed class StewardEventQueue
 
     /// <summary>
     /// Sets the kinds ACPitwall asks for (the "events" of a poll answer); kinds this build does not know are ignored.
-    /// Queued events of kinds no longer wanted are dropped (not counted).
+    /// Queued events of kinds no longer wanted are dropped (not counted). Ignored once the events are stopped
+    /// (<see cref="Stop"/>): nobody would send them.
     /// </summary>
     public void SetWanted(IEnumerable<string> kinds)
     {
         var wanted = new HashSet<string>(kinds.Where(StewardEventKinds.Known.Contains), StringComparer.Ordinal);
         lock (_lock)
         {
+            if (_stopped)
+                return;
             _wanted = wanted;
             Interlocked.Increment(ref _wantedVersion);
             if (_events.Count == 0)
@@ -167,6 +194,7 @@ internal sealed class StewardEventQueue
     {
         if (!_wanted.Contains(evt.Kind))
             return false;
+        evt = evt.Sanitized();
 
         TaskCompletionSource signal;
         lock (_lock)
@@ -220,11 +248,18 @@ internal sealed class StewardEventQueue
         }
     }
 
-    /// <summary>Stops the events for the run (ACPitwall refused them): nothing is wanted or queued any more.</summary>
+    /// <summary>The events are stopped for the run: the polls report no event kinds any more.</summary>
+    public bool Stopped => _stopped;
+
+    /// <summary>
+    /// Stops the events for the run (ACPitwall refused them): nothing is wanted or queued any more, and a later
+    /// <see cref="SetWanted"/> changes nothing.
+    /// </summary>
     public void Stop()
     {
         lock (_lock)
         {
+            _stopped = true;
             _wanted = new HashSet<string>(StringComparer.Ordinal);
             Interlocked.Increment(ref _wantedVersion);
             _events.Clear();
