@@ -21,7 +21,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
 { 
     public ACTcpClient? Client { get; internal set; }
     public CarStatus Status { get; private set; } = new();
-    public bool EnableCollisions { get; private set; } = true;
+    public bool EnableCollisions => _collisions.Enabled;
+    public CollisionDisableReason CollisionDisableReasons => _collisions.Reasons;
 
     public bool ForceLights { get; internal set; }
 
@@ -32,7 +33,12 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     public uint LastRemoteTimestamp { get; internal set; }
     public long LastPingTime { get; internal set; }
     public long LastPongTime { get; internal set; }
+    /// <summary>
+    /// Server time (ServerTimeMilliseconds) of the last accepted position update from this car's client, 0 if none since the last reset.
+    /// </summary>
+    public long LastPositionUpdateTime { get; internal set; }
     public ushort Ping { get; internal set; }
+    internal ClockSync ClockSync { get; private set; } = new();
     public DriverOptionsFlags DriverOptionsFlags { get; internal set; }
     public string LegalTyres { get; set; } = "";
 
@@ -67,6 +73,13 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     private readonly ACServerConfiguration _configuration;
     private readonly EntryCarManager _entryCarManager;
     private readonly SessionManager _sessionManager;
+    private readonly PositionUpdateSequencer _positionUpdateSequencer = new();
+    private readonly CollisionState _collisions = new();
+    private readonly System.Threading.Lock _collisionLock = new();
+    private int _carResetGeneration;
+
+    private static readonly Prometheus.Counter RejectedPositionUpdatesCounter = Prometheus.Metrics.CreateCounter(
+        "assettoserver_entrycar_positionupdates_rejected", "Position updates dropped because a newer update of the same car was already received");
 
     public ILogger Logger { get; }
 
@@ -147,8 +160,11 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         HasUpdateToSend = false;
         TimeOffset = 0;
         LastRemoteTimestamp = 0;
+        LastPositionUpdateTime = 0;
+        _positionUpdateSequencer.Reset();
         LastPingTime = 0;
         Ping = 0;
+        ClockSync = new ClockSync(_configuration.Extra.Network.ClockSyncWindowSize, _configuration.Extra.Network.ClockSyncMaxSlewMs);
         ForceLights = false;
         Status = new CarStatus
         {
@@ -174,10 +190,19 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             return;
         }
 
+        long serverTime = _sessionManager.ServerTimeMilliseconds;
+        if (!_positionUpdateSequencer.TryAccept(positionUpdate.PakSequenceId, positionUpdate.LastRemoteTimestamp, serverTime,
+                _configuration.Extra.Network.RejectOutOfOrderUpdates))
+        {
+            RejectedPositionUpdatesCounter.Inc();
+            return;
+        }
+
         PositionUpdateReceived?.Invoke(this, in positionUpdate);
-        
+
         HasUpdateToSend = true;
         LastRemoteTimestamp = positionUpdate.LastRemoteTimestamp;
+        LastPositionUpdateTime = serverTime;
         
         if (positionUpdate.StatusFlag != Status.StatusFlag
             || positionUpdate.Gas != Status.Gas
@@ -198,7 +223,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             Log.Debug("Status flag from {0:X} to {1:X}", Status.StatusFlag, positionUpdate.StatusFlag);
         }*/
 
-        Status.Timestamp = LastRemoteTimestamp + TimeOffset;
+        Status.Timestamp = _positionUpdateSequencer.SanitizeTimestamp(LastRemoteTimestamp + TimeOffset, serverTime);
         Status.PakSequenceId = positionUpdate.PakSequenceId;
         Status.Position = positionUpdate.Position;
         Status.Rotation = positionUpdate.Rotation;
@@ -272,7 +297,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
 
         float distanceSquared = Vector3.DistanceSquared(status.Position, targetCarStatus.Position);
-        if (TargetCar != null || distanceSquared > NetworkDistanceSquared)
+        if (NetworkBubble.IsReducedRate(TargetCar != null, distanceSquared, NetworkDistanceSquared))
         {
             if ((_sessionManager.ServerTimeMilliseconds - OtherCarsLastSentUpdateTime[toCar.SessionId]) < OutsideNetworkBubbleUpdateRateMs)
             {
@@ -313,19 +338,42 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     }
     
     /// <summary>
-    /// This is broken on CSP &lt; 0.2.8
+    /// Switches collisions on or off for the reason <see cref="CollisionDisableReason.Manual"/>. Collisions stay off while
+    /// another reason is active. This is broken on CSP &lt; 0.2.8
     /// </summary>
     /// <param name="enable">Enable collisions</param>
-    public void SetCollisions(bool enable)
+    public void SetCollisions(bool enable) => SetCollisionsDisabled(CollisionDisableReason.Manual, !enable);
+
+    /// <summary>
+    /// Sets or clears one reason for disabled collisions. Collisions are on when no reason is active, the other players are
+    /// only notified when that effective state changes. This is broken on CSP &lt; 0.2.8
+    /// </summary>
+    public void SetCollisionsDisabled(CollisionDisableReason reason, bool disabled)
     {
-        if (EnableCollisions == enable) return;
-        
-        EnableCollisions = enable;
+        lock (_collisionLock)
+        {
+            SetCollisionsDisabledLocked(reason, disabled);
+        }
+    }
+
+    private void SetCollisionsDisabledLocked(CollisionDisableReason reason, bool disabled)
+    {
+        if (!_collisions.Set(reason, disabled)) return;
+
         _entryCarManager.BroadcastPacket(new CollisionUpdatePacket
         {
             SessionId = SessionId,
-            Enabled = EnableCollisions
+            Enabled = _collisions.Enabled
         });
+    }
+
+    private void EndCarResetCollisionGrace(int generation)
+    {
+        lock (_collisionLock)
+        {
+            if (_carResetGeneration == generation)
+                SetCollisionsDisabledLocked(CollisionDisableReason.CarReset, false);
+        }
     }
 
     public bool TryResetPosition()
@@ -348,14 +396,19 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         var position = splinePoint.Position;
         var direction = - _spline.Operations.GetForwardVector(splinePoint.NextId);
         
-        SetCollisions(false);
-        
+        int generation;
+        lock (_collisionLock)
+        {
+            generation = ++_carResetGeneration;
+            SetCollisionsDisabledLocked(CollisionDisableReason.CarReset, true);
+        }
+
         _ = Task.Run(async () =>
         {
             await Task.Delay(500);
             Client?.SendTeleportCarPacket(position, direction);
             await Task.Delay(10000);
-            SetCollisions(true);
+            EndCarResetCollisionGrace(generation);
         });
     
         Logger.Information("Reset position for {Player} ({SessionId})",Client?.Name, Client?.SessionId);

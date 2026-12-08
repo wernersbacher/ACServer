@@ -694,7 +694,7 @@ public class ACTcpClient : IClient
 
         if (string.IsNullOrWhiteSpace(chatMessage.Message)) return;
 
-        Logger.Information("CHAT: {ClientName} ({SessionId}): {ChatMessage}", Name, SessionId, chatMessage.Message);
+        Logger.Information("CHAT: {ClientName} ({SessionId}): {ChatMessage}", Name, SessionId, ChatLogSanitizer.Sanitize(chatMessage.Message));
 
         var args = new ChatMessageEventArgs
         {

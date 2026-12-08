@@ -172,9 +172,13 @@ public class ACUdpServer : BackgroundService
                     var packet = packetReader.ReadPacket<PingResponse>();
                     
                     long currentTime = _sessionManager.ServerTimeMilliseconds;
-                    car.Ping = (ushort)(currentTime - packet.Time);
-                    car.TimeOffset = (int)currentTime - ((car.Ping / 2) + packet.ClientTime);
-                    car.LastPongTime = currentTime;
+                    var clockSync = car.ClockSync;
+                    if (clockSync.AddSample(currentTime, (uint)packet.Time, (uint)packet.ClientTime))
+                    {
+                        car.Ping = clockSync.Ping;
+                        car.TimeOffset = clockSync.Offset;
+                        car.LastPongTime = currentTime;
+                    }
                 }
                 else if (_configuration.Extra.EnableUdpClientMessages && packetId == ACServerProtocol.Extended)
                 {

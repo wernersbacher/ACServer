@@ -23,6 +23,27 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
             extra.RuleFor(x => x.WhitelistUserGroup).NotEmpty();
             extra.RuleFor(x => x.AdminUserGroup).NotEmpty();
             extra.RuleFor(x => x.VoteKickMinimumConnectedPlayers).GreaterThanOrEqualTo((ushort)3);
+            extra.RuleFor(x => x.Mode).IsInEnum();
+            extra.RuleFor(x => x.NetworkBubbleDistance).GreaterThanOrEqualTo(0);
+            extra.RuleFor(x => x.OutsideNetworkBubbleRefreshRateHz).GreaterThan(0);
+            extra.RuleFor(x => x.Network).NotNull().ChildRules(network =>
+            {
+                network.RuleFor(n => n.ServerTickRateHz).InclusiveBetween(1, 120).When(n => n.ServerTickRateHz.HasValue);
+                network.RuleFor(n => n.PingIntervalMs).InclusiveBetween(100, 5000);
+                network.RuleFor(n => n.SessionStartPingIntervalMs).InclusiveBetween(50, 5000);
+                network.RuleFor(n => n.ClockSyncWindowSize).InclusiveBetween(1, 128);
+                network.RuleFor(n => n.ClockSyncMaxSlewMs).GreaterThan(0);
+                network.RuleFor(n => n.ConnectionGhosting).NotNull().ChildRules(ghosting =>
+                {
+                    ghosting.RuleFor(g => g.UpdateTimeoutMs).GreaterThanOrEqualTo(200);
+                    ghosting.RuleFor(g => g.MaxPingMs).GreaterThanOrEqualTo(0);
+                    ghosting.RuleFor(g => g.HighPingGraceMs).GreaterThanOrEqualTo(0);
+                    ghosting.RuleFor(g => g.RecoveryStableMs).GreaterThanOrEqualTo(0);
+                    ghosting.RuleFor(g => g.ReenableClearanceMeters).GreaterThanOrEqualTo(0);
+                    ghosting.RuleFor(g => g.ReenableClearanceSeconds).InclusiveBetween(0, 5);
+                    ghosting.RuleFor(g => g.MaxGhostEventsPerSession).GreaterThanOrEqualTo(0);
+                });
+            });
 
             extra.RuleFor(x => x.AiParams).ChildRules(aiParams =>
             {

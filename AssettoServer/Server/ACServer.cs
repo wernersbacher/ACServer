@@ -147,15 +147,15 @@ public class ACServer : BackgroundLifecycleService
     private void MainLoop(CancellationToken stoppingToken)
     {
         int failedUpdateLoops = 0;
-        int sleepMs = 1000 / _configuration.Server.RefreshRateHz;
-        long nextTick = _sessionManager.ServerTimeMilliseconds;
+        int tickRateHz = TickScheduler.GetEffectiveRateHz(_configuration.Extra.Network.ServerTickRateHz, _configuration.Server.RefreshRateHz);
+        var tickScheduler = TickScheduler.Create(tickRateHz);
         Dictionary<EntryCar, List<PositionUpdateOut>> positionUpdates = new();
         foreach (var entryCar in _entryCarManager.EntryCars)
         {
             positionUpdates[entryCar] = new List<PositionUpdateOut>(_entryCarManager.EntryCars.Length);
         }
 
-        Log.Information("Starting update loop with an update rate of {RefreshRateHz}hz", _configuration.Server.RefreshRateHz);
+        Log.Information("Starting update loop with a tick rate of {TickRateHz}hz (client send rate {RefreshRateHz}hz)", tickRateHz, _configuration.Server.RefreshRateHz);
 
         var updateLoopTimer = Metrics.CreateSummary("assettoserver_acserver_updateasync", "ACServer.UpdateAsync Duration", MetricDefaults.DefaultQuantiles);
 
@@ -174,7 +174,10 @@ public class ACServer : BackgroundLifecycleService
                     {
                         var fromCar = _entryCarManager.EntryCars[i];
                         var fromClient = fromCar.Client;
-                        if (fromClient != null && fromClient.HasSentFirstUpdate && (_sessionManager.ServerTimeMilliseconds - fromCar.LastPingTime) > 1000)
+                        if (fromClient != null && fromClient.HasSentFirstUpdate
+                            && PingSchedule.IsPingDue(_sessionManager.ServerTimeMilliseconds, fromCar.LastPingTime,
+                                PingSchedule.GetIntervalMs(_sessionManager.ServerTimeMilliseconds, _sessionManager.CurrentSession?.StartTimeMilliseconds,
+                                    _configuration.Extra.Network.PingIntervalMs, _configuration.Extra.Network.SessionStartPingIntervalMs)))
                         {
                             fromCar.LastPingTime = _sessionManager.ServerTimeMilliseconds;
                             fromClient.SendPacketUdp(new PingRequest((uint)fromCar.LastPingTime, fromCar.Ping));
@@ -240,34 +243,20 @@ public class ACServer : BackgroundLifecycleService
 
                 if (!_entryCarManager.ConnectedCars.IsEmpty)
                 {
-                    long tickDelta;
-                    do
+                    long late = tickScheduler.WaitForNextTick();
+                    if (late > 0)
                     {
-                        long currentTick = _sessionManager.ServerTimeMilliseconds;
-                        tickDelta = nextTick - currentTick;
+                        double lateMs = tickScheduler.ToMilliseconds(late);
+                        if (lateMs > 1000)
+                            Log.Warning("Server is running {TickDelta}ms behind", (long)lateMs);
 
-                        if (tickDelta > 0)
-                            Thread.Sleep((int)tickDelta);
-                        else if (tickDelta < -sleepMs)
-                        {
-                            if (tickDelta < -1000)
-                                Log.Warning("Server is running {TickDelta}ms behind", -tickDelta);
-
-                            updateLoopLateCounter.Inc(-tickDelta);
-                            nextTick = 0;
-                            break;
-                        }
-                    } while (tickDelta > 0);
-
-                    if (nextTick == 0)
-                        nextTick = _sessionManager.ServerTimeMilliseconds;
-
-                    nextTick += sleepMs;
+                        updateLoopLateCounter.Inc(lateMs);
+                    }
                 }
                 else
                 {
-                    nextTick = _sessionManager.ServerTimeMilliseconds;
                     Thread.Sleep(500);
+                    tickScheduler.Reset();
                 }
 
                 failedUpdateLoops = 0;

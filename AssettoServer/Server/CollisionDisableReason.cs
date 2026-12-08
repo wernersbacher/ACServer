@@ -1,0 +1,37 @@
+using System;
+
+namespace AssettoServer.Server;
+
+/// <summary>
+/// Reasons why collisions of a car are switched off. Collisions are on when no reason is active.
+/// </summary>
+[Flags]
+public enum CollisionDisableReason
+{
+    None = 0,
+    /// <summary>Set through <see cref="EntryCar.SetCollisions"/>, e.g. by admin commands or plugins.</summary>
+    Manual = 1 << 0,
+    /// <summary>Temporarily set after a car reset.</summary>
+    CarReset = 1 << 1,
+    /// <summary>Set while the player's connection is too bad to race safely against.</summary>
+    ConnectionGhost = 1 << 2
+}
+
+/// <summary>
+/// Combines several independent sources that switch collisions off, so that one source ending does not switch collisions
+/// back on while another one is still active.
+/// </summary>
+internal sealed class CollisionState
+{
+    public CollisionDisableReason Reasons { get; private set; }
+
+    public bool Enabled => Reasons == CollisionDisableReason.None;
+
+    /// <returns>Whether the effective collision state changed</returns>
+    public bool Set(CollisionDisableReason reason, bool disabled)
+    {
+        var wasEnabled = Enabled;
+        Reasons = disabled ? Reasons | reason : Reasons & ~reason;
+        return wasEnabled != Enabled;
+    }
+}

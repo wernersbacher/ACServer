@@ -36,9 +36,13 @@ public class ACExtraConfiguration
     public bool EnableGlobalDrs { get; set; } = true;
     [YamlMember(Description = "Enable unlimited usage of Push-to-Pass. Recommended to disable for Qualification and Race sessions")]
     public bool EnableUnlimitedP2P { get; set; } = true;
-    [YamlMember(Description = "Distance for network optimizations. Players outside of this range will send less updates to reduce network traffic")]
+    [YamlMember(Description = "What the server is tuned for: Race or Freeroam. Race sends every car at the full update rate (no network bubble); Freeroam uses the network bubble below to save bandwidth with many players")]
+    public ServerMode Mode { get; init; } = ServerMode.Race;
+    [YamlMember(Description = "Netcode settings: update rate, clock sync, packet ordering and ghosting of players with a bad connection")]
+    public NetworkConfiguration Network { get; init; } = new();
+    [YamlMember(Description = "Distance for network optimizations. Players outside of this range will send less updates to reduce network traffic. Only used in Freeroam mode")]
     public float NetworkBubbleDistance { get; init; } = 500;
-    [YamlMember(Description = "Refresh rate for players outside of the network bubble")]
+    [YamlMember(Description = "Refresh rate for players outside of the network bubble (Freeroam mode only) and for spectating players")]
     public int OutsideNetworkBubbleRefreshRateHz { get; init; } = 4;
     [YamlMember(Description = "Enable server details in CM. Required for server description")]
     public bool EnableServerDetails { get; set; } = true;

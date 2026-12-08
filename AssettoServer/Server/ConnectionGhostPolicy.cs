@@ -1,0 +1,206 @@
+using System;
+using System.Numerics;
+using AssettoServer.Server.Configuration.Extra;
+
+namespace AssettoServer.Server;
+
+public enum ConnectionGhostCause
+{
+    None,
+    /// <summary>No position update arrived within UpdateTimeoutMs.</summary>
+    UpdateTimeout,
+    /// <summary>The ping stayed above MaxPingMs for HighPingGraceMs.</summary>
+    HighPing
+}
+
+internal enum ConnectionGhostTransition
+{
+    None,
+    GhostStarted,
+    GhostEnded,
+    /// <summary>A ghost phase started that exceeds MaxGhostEventsPerSession, the player has to be disconnected.</summary>
+    Kick
+}
+
+/// <summary>
+/// Decides per car when collisions are switched off because of a bad connection. Evaluated periodically with the current
+/// connection data, it holds no reference to the car so it can be tested without a server.
+/// </summary>
+internal sealed class ConnectionGhostPolicy
+{
+    private readonly ConnectionGhostingConfiguration _configuration;
+    private long _highPingSince = -1;
+    private long _stableSince = -1;
+
+    public bool IsGhost { get; private set; }
+    /// <summary>Cause of the current or, after it ended, the last ghost phase.</summary>
+    public ConnectionGhostCause Cause { get; private set; }
+    /// <summary>Start of the current or, after it ended, the last ghost phase.</summary>
+    public long GhostSince { get; private set; }
+    /// <summary>Ghost phases in the current session, including the current one.</summary>
+    public int EventCount { get; private set; }
+    public bool IsKicked { get; private set; }
+    /// <summary>The connection is stable again, but another car is too close to switch collisions back on.</summary>
+    public bool IsWaitingForClearance { get; private set; }
+
+    public ConnectionGhostPolicy(ConnectionGhostingConfiguration configuration)
+    {
+        _configuration = configuration;
+    }
+
+    /// <param name="now">Current server time in milliseconds</param>
+    /// <param name="lastPositionUpdateTime">Server time of the last accepted position update, 0 if unknown</param>
+    /// <param name="ping">Current ping in milliseconds</param>
+    /// <param name="nearestOtherCarDistance">Distance to the nearest other car in meters, <see cref="float.PositiveInfinity"/> if there is none</param>
+    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance)
+    {
+        if (IsKicked) return ConnectionGhostTransition.None;
+
+        bool hasUpdateTime = lastPositionUpdateTime > 0;
+        long updateAge = hasUpdateTime ? Math.Max(0, now - lastPositionUpdateTime) : 0;
+        bool timedOut = hasUpdateTime && updateAge >= _configuration.UpdateTimeoutMs;
+
+        bool highPing = _configuration.MaxPingMs > 0 && ping > _configuration.MaxPingMs;
+        if (!highPing)
+            _highPingSince = -1;
+        else if (_highPingSince < 0)
+            _highPingSince = now;
+        bool highPingExceeded = highPing && now - _highPingSince >= _configuration.HighPingGraceMs;
+
+        if (!IsGhost)
+        {
+            if (!timedOut && !highPingExceeded) return ConnectionGhostTransition.None;
+
+            IsGhost = true;
+            Cause = timedOut ? ConnectionGhostCause.UpdateTimeout : ConnectionGhostCause.HighPing;
+            GhostSince = now;
+            _stableSince = -1;
+            EventCount++;
+
+            if (_configuration.MaxGhostEventsPerSession > 0 && EventCount > _configuration.MaxGhostEventsPerSession)
+            {
+                IsKicked = true;
+                return ConnectionGhostTransition.Kick;
+            }
+
+            return ConnectionGhostTransition.GhostStarted;
+        }
+
+        // Stricter than the trigger condition, so a connection hovering around the timeout does not flap
+        bool stable = !highPing && (!hasUpdateTime || updateAge <= StableUpdateAgeMs);
+        if (!stable)
+        {
+            _stableSince = -1;
+            IsWaitingForClearance = false;
+            return ConnectionGhostTransition.None;
+        }
+
+        if (_stableSince < 0)
+            _stableSince = now;
+
+        if (now - _stableSince < _configuration.RecoveryStableMs) return ConnectionGhostTransition.None;
+
+        if (nearestOtherCarDistance < _configuration.ReenableClearanceMeters)
+        {
+            IsWaitingForClearance = true;
+            return ConnectionGhostTransition.None;
+        }
+
+        IsGhost = false;
+        IsWaitingForClearance = false;
+        _stableSince = -1;
+        return ConnectionGhostTransition.GhostEnded;
+    }
+
+    private long StableUpdateAgeMs => Math.Max(1, _configuration.UpdateTimeoutMs / 2);
+
+    /// <summary>
+    /// Forgets everything, e.g. when the car gets a new player. A reconnecting player keeps the ghost phases of the session.
+    /// </summary>
+    public void Reset(int eventCount = 0)
+    {
+        IsGhost = false;
+        IsKicked = false;
+        IsWaitingForClearance = false;
+        Cause = ConnectionGhostCause.None;
+        GhostSince = 0;
+        EventCount = eventCount;
+        _highPingSince = -1;
+        _stableSince = -1;
+    }
+
+    /// <summary>
+    /// Starts counting ghost phases anew for a new session. A running ghost phase continues but is not counted again.
+    /// </summary>
+    public void ResetEventCount()
+    {
+        EventCount = 0;
+    }
+}
+
+/// <summary>
+/// Plausibility checks of what a car did while it was a ghost, as hints for the stewards.
+/// </summary>
+internal static class ConnectionGhostAnalysis
+{
+    /// <summary>Only cars within this share of a lap at the start of a ghost phase are checked for overtakes.</summary>
+    internal const float OvertakeWindow = 0.1f;
+    internal const float ProgressToleranceFactor = 1.3f;
+    internal const float ProgressToleranceMeters = 30f;
+
+    /// <summary>
+    /// Distance to another car minus the speed difference times <paramref name="clearanceSeconds"/>. Compared against
+    /// ReenableClearanceMeters, so a car with a different speed needs more room before collisions come back on.
+    /// Invalid inputs count as no clearance.
+    /// </summary>
+    internal static float EffectiveClearance(float distance, Vector3 velocity, Vector3 otherVelocity, float clearanceSeconds)
+    {
+        if (float.IsNaN(distance)) return 0;
+        if (float.IsPositiveInfinity(distance)) return distance;
+
+        float relativeSpeed = Vector3.Distance(velocity, otherVelocity);
+        if (!float.IsFinite(relativeSpeed)) return 0;
+
+        return distance - relativeSpeed * Math.Max(0, clearanceSeconds);
+    }
+
+    /// <summary>
+    /// Signed distance along the track from <paramref name="from"/> to <paramref name="to"/>, as a share of a lap in
+    /// (-0.5, 0.5]. Positive means <paramref name="to"/> is ahead. Handles the start/finish line.
+    /// </summary>
+    internal static float SignedTrackDelta(float from, float to)
+    {
+        float delta = to - from;
+        delta -= MathF.Floor(delta);
+        return delta > 0.5f ? delta - 1 : delta;
+    }
+
+    /// <summary>
+    /// Counts cars that were just ahead at the start of a ghost phase and just behind at its end. A delta is
+    /// <see cref="SignedTrackDelta"/> from the ghost to the other car, NaN for cars that were not on track.
+    /// </summary>
+    internal static int CountOvertakes(ReadOnlySpan<float> deltasAtStart, ReadOnlySpan<float> deltasAtEnd)
+    {
+        int count = 0;
+        for (int i = 0; i < deltasAtStart.Length && i < deltasAtEnd.Length; i++)
+        {
+            float start = deltasAtStart[i];
+            float end = deltasAtEnd[i];
+            if (float.IsNaN(start) || float.IsNaN(end)) continue;
+
+            if (start > 0 && start <= OvertakeWindow && end < 0 && end >= -OvertakeWindow)
+                count++;
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// Whether a ghost covered clearly more distance than possible at the speeds it had at the start and end of the phase.
+    /// </summary>
+    internal static bool IsSuspiciousProgress(float traveledMeters, float startSpeed, float endSpeed, long durationMs)
+    {
+        float expected = MathF.Max(startSpeed, endSpeed) * durationMs / 1000f;
+        return traveledMeters > expected * ProgressToleranceFactor + ProgressToleranceMeters;
+    }
+}

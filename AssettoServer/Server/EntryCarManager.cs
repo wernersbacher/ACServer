@@ -8,6 +8,7 @@ using AssettoServer.Network.Tcp;
 using AssettoServer.Server.Admin;
 using AssettoServer.Server.Blacklist;
 using AssettoServer.Server.Configuration;
+using AssettoServer.Server.Configuration.Extra;
 using AssettoServer.Server.OpenSlotFilters;
 using AssettoServer.Shared.Network.Packets.Incoming;
 using AssettoServer.Shared.Network.Packets.Outgoing;
@@ -242,6 +243,15 @@ public class EntryCarManager : HostedLifecycleService
     {
         EntryCars = new EntryCar[Math.Min(_configuration.Server.MaxClients, _configuration.EntryList.Cars.Count)];
         Log.Information("Loaded {Count} cars", EntryCars.Length);
+        if (_configuration.Extra.Mode == ServerMode.Freeroam)
+        {
+            Log.Information("Server mode {Mode}: cars further away than {NetworkBubbleDistance}m are sent at {OutsideNetworkBubbleRefreshRateHz}hz",
+                _configuration.Extra.Mode, _configuration.Extra.NetworkBubbleDistance, _configuration.Extra.OutsideNetworkBubbleRefreshRateHz);
+        }
+        else
+        {
+            Log.Information("Server mode {Mode}: every car on track is sent at the full rate", _configuration.Extra.Mode);
+        }
         for (int i = 0; i < EntryCars.Length; i++)
         {
             var entry = _configuration.EntryList.Cars[i];
@@ -257,8 +267,8 @@ public class EntryCarManager : HostedLifecycleService
             car.AiMode = aiMode;
             car.AiEnableColorChanges = driverOptions.HasFlag(DriverOptionsFlags.AllowColorChange);
             car.AiControlled = aiMode != AiMode.None;
-            car.NetworkDistanceSquared = MathF.Pow(_configuration.Extra.NetworkBubbleDistance, 2);
-            car.OutsideNetworkBubbleUpdateRateMs = 1000 / _configuration.Extra.OutsideNetworkBubbleRefreshRateHz;
+            car.NetworkDistanceSquared = NetworkBubble.GetDistanceSquared(_configuration.Extra.Mode, _configuration.Extra.NetworkBubbleDistance);
+            car.OutsideNetworkBubbleUpdateRateMs = NetworkBubble.GetOutsideUpdateIntervalMs(_configuration.Extra.OutsideNetworkBubbleRefreshRateHz);
             car.LegalTyres = entry.LegalTyres ?? _configuration.Server.LegalTyres;
             if (!string.IsNullOrWhiteSpace(entry.Guid))
             {

@@ -3,6 +3,25 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- New option `Mode` (`Race` by default, or `Freeroam`): in Race mode every car on track is sent at the full update rate,
+  the network bubble only applies in Freeroam mode. Freeroam servers with AI traffic need `Mode: Freeroam`
+- New options under `Network`: server tick rate (`ServerTickRateHz`), ping intervals, clock sync, packet ordering and
+  ghosting
+- Clock sync: each player's clock offset is estimated from the ping samples with the lowest round trip time and
+  smoothed, so other cars jump less and start lights are in sync; faster pings around a session start
+- Position updates that arrive after a newer one are dropped, and timestamps passed on never lie in the future or run
+  backwards, against rubber-banding
+- The server tick no longer drifts against the clients' send rate
+- Ghosting: collisions are switched off for a player with no updates for 1 s or a ping above 350 ms for 3 s, and only
+  back on after 3 s of stable connection with no car within 5 m plus 0.5 s per m/s of speed difference; more than 5
+  ghost phases per session disconnect the player, and ghost phases that gain positions are logged as a warning for the
+  stewards
+- Default `CLIENT_SEND_INTERVAL_HZ` is 30 instead of 20 (when missing from `server_cfg.ini` and in the bundled
+  `server_cfg.ini`)
+- The chat log no longer shows the admin password: `/admin <password>` is logged as `/admin ***`
+
 ## v1.0.0 (2026-12-08)
 
 - First release of the ACPitwall distribution, based on upstream AssettoServer `801b122` ("update dependencies",
