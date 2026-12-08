@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.1.0 (2026-12-08)
 
 - New option `Mode` (`Race` by default, or `Freeroam`): in Race mode every car on track is sent at the full update rate,
   the network bubble only applies in Freeroam mode. Freeroam servers with AI traffic need `Mode: Freeroam`
