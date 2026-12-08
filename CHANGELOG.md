@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.0.0 (2026-12-08)
 
 - First release of the ACPitwall distribution, based on upstream AssettoServer `801b122` ("update dependencies",
   2026-10-16, after `v0.0.55-pre44`)
