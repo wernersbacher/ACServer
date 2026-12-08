@@ -12,12 +12,15 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
     private readonly EntryCarManager _entryCarManager;
     private readonly SessionManager _sessionManager;
     private readonly ACServerConfiguration _configuration;
+    private readonly StewardAppMessages? _appMessages;
 
-    public ServerStewardCommandTarget(EntryCarManager entryCarManager, SessionManager sessionManager, ACServerConfiguration configuration)
+    public ServerStewardCommandTarget(EntryCarManager entryCarManager, SessionManager sessionManager, ACServerConfiguration configuration,
+        StewardAppMessages appMessages)
     {
         _entryCarManager = entryCarManager;
         _sessionManager = sessionManager;
         _configuration = configuration;
+        _appMessages = appMessages;
     }
 
     public int CarCount => _entryCarManager.EntryCars.Length;
@@ -79,6 +82,11 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
         await _entryCarManager.KickAsync(client, reason);
         return true;
     }
+
+    public bool AppMessagesSupported => _appMessages is { Enabled: true };
+
+    public bool SendAppMessage(int carId, ulong guid, string payload) =>
+        Client(carId, guid) is { } client && _appMessages != null && _appMessages.Send(client, payload);
 
     public async Task<bool> BanAsync(int carId, ulong guid, string? reason)
     {

@@ -6,6 +6,8 @@ The bridge connects AssettoServer to the ACPitwall instance that started it. Pro
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
 - `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps), only the kinds ACPitwall asks for over the command channel.
 
+On top of the command channel and the server events it carries the messages of ACPitwall's Steward app (CSP online events, "App messages").
+
 ## Start-up and security
 
 ACPitwall starts AssettoServer with three environment variables:
@@ -65,6 +67,7 @@ Every command but `broadcast` names the car by its session car id (`carId`, the 
 | `collisions` | `collisions` (`true` on, `false` off) | Switches the car's collisions for the reason `Steward` (independent of `/noclip`, car resets and connection ghosting; collisions are on only while no reason is active). Needs a minimum CSP version of 0.2.8 (`unsupported` otherwise). The reason is cleared when the driver leaves. |
 | `kick` | `reason` (optional) | Kicks the driver. |
 | `ban` | `reason` (optional) | Bans the driver (blacklist, as `/ban`). |
+| `app_message` | `payload` | Message to the Steward app of the car, only while the app messages are on ("App messages" below). |
 
 ### Results
 
@@ -122,6 +125,7 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 | `drs_crossing` | `zone` (index of the zone in `drs_zones.ini`), `detection` (its detection point), `aheadCarId` and `gapMs` (both absent: no car crossed it within 60 s before) | the car crossed the detection point of a DRS zone; `serverTimeMs` is the moment of the crossing (see Positions) |
 | `wrong_way` | `durationMs`, `speedKmh`, `spline`, `x`/`y`/`z` | the car drove backwards along the track for some seconds (once per episode) |
 | `jump` | `x`/`y`/`z` (where it was), `toX`/`toY`/`toZ` (where it landed), `speedKmh` (before), `speedAfterKmh`, `stepMs`, `landing` (`pits`, `track`, `unknown`) | the car moved between two position updates far more than it can have driven |
+| `app_message` | `payload` (the app's message) | a message of the driver's Steward app, only while the app messages are on ("App messages" below) |
 
 ### Positions
 
@@ -136,6 +140,28 @@ The pit lane is not evaluated: the server does not know where it is. The game kn
 ### Delivery
 
 The events are queued without ever blocking the game loop: at most 1024 wait; when the queue is full the oldest is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `400` or `413` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
+
+## App messages
+
+ACPitwall's Steward app (a CSP online script) normally talks to ACPitwall over HTTP and proves which car it runs in with a nonce ACPitwall sends through the private chat. AssettoServer knows which connection sends a CSP online event, so it can carry the app's messages instead: ACPitwall gets every message with the car and the SteamID of the session, never with anything the app claims, and the app needs no nonce.
+
+The app messages are on only while the bridge is enabled and `EnableClientMessages` is on (CSP sends online events directly only then). Only then AssettoServer registers the online event and lists `app_message` in `capabilities` and `eventCapabilities`, so ACPitwall may use it; an older build lists neither and the app stays on HTTP.
+
+### The online event
+
+```lua
+ac.OnlineEvent({ ac.StructItem.key('ACPitwall_steward'), frame = ac.StructItem.string(1000) }, callback)
+```
+
+One string field (structure `char frame[1000];//ACPitwall_steward`, packet type `0x34C2128F`), the same in both directions; a message from AssettoServer has no sender car. A message is printable ASCII (0x20 to 0x7E) and is split into frames `<msg>.<part>.<parts>:<data>` (decimal; `msg` the sender's message number 0 to 65535, `part` 0 to `parts` - 1, `parts` 1 to 255, at most 960 characters of the message per frame). The app sends without `target` (a registered online event never reaches other clients). AssettoServer does not read the messages: their content is ACPitwall's and the app's (`internal/steward/appchannel.go` of ACPitwall).
+
+### App to ACPitwall: server event `app_message`
+
+AssettoServer puts the frames of a car together (one message at a time per car, in order; a frame that does not continue the message drops it) and hands a complete message to ACPitwall as a server event of the kind `app_message` (only while ACPitwall asks for it, like every server event) with the field `payload`. `carId` and `guid` are those of the connection that sent it. Limits per car: messages up to 16384 characters, at most 64 frames at once and 16 more per second (a token bucket); refused frames are dropped and only counted (debug log). The state of a car is forgotten when its driver leaves.
+
+### ACPitwall to app: command `app_message`
+
+`{"id": "...", "type": "app_message", "carId": 3, "guid": "76561198000000001", "payload": "..."}` sends `payload` (1 to 65536 printable ASCII characters, else `invalid`) to the app of the car, addressed and checked like every command (`not_connected`, `stale_car`). The frames go in order over TCP; the result says that they were queued, not that an app read them.
 
 ## Extending
 
