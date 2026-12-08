@@ -25,7 +25,8 @@ internal sealed record StewardCommand(
     bool? Collisions = null,
     string? Message = null,
     string? Reason = null,
-    bool Kick = false);
+    bool Kick = false,
+    string? Payload = null);
 
 /// <param name="Error">One of <see cref="StewardCommandErrors"/>, null when Ok.</param>
 /// <param name="Detail">English text for logs and admins.</param>
@@ -44,6 +45,15 @@ internal static class StewardCommandTypes
 
     /// <summary>What this build runs, sent with every poll so ACPitwall offers only these.</summary>
     public static readonly IReadOnlyList<string> All = [Pit, Disqualify, Ballast, Message, Broadcast, Collisions, Kick, Ban];
+
+    /// <summary>
+    /// app_message: a message to the driver's Steward app (StewardAppMessages), field payload. Offered only while the app
+    /// messages are on, so it is not in <see cref="All"/>.
+    /// </summary>
+    public const string AppMessage = "app_message";
+
+    /// <summary>What this build runs now: <see cref="All"/>, plus app_message while the app messages are on.</summary>
+    public static IReadOnlyList<string> Offered(bool appMessages) => appMessages ? [..All, AppMessage] : All;
 }
 
 internal static class StewardCommandErrors
@@ -91,6 +101,12 @@ internal interface IStewardCommandTarget
     bool SetCollisions(int carId, ulong guid, bool enabled);
     Task<bool> KickAsync(int carId, ulong guid, string? reason);
     Task<bool> BanAsync(int carId, ulong guid, string? reason);
+
+    /// <summary>The app messages are on (StewardAppMessages.Enabled): app_message is offered.</summary>
+    bool AppMessagesSupported => false;
+
+    /// <summary>Sends the message to the Steward app of the car (false: no longer driven by guid, or not sendable).</summary>
+    bool SendAppMessage(int carId, ulong guid, string payload) => false;
 }
 
 /// <summary>
@@ -113,6 +129,9 @@ internal sealed class StewardCommandExecutor
         _target = target;
     }
 
+    /// <summary>The app messages are on: app_message is offered as command and as server event.</summary>
+    public bool AppMessages => _target.AppMessagesSupported;
+
     public async Task<StewardCommandResult> ExecuteAsync(StewardCommand command)
     {
         if (string.IsNullOrWhiteSpace(command.Id) || command.Id.Length > 64)
@@ -133,7 +152,10 @@ internal sealed class StewardCommandExecutor
         }
 
         Remember(result);
-        if (result.Ok)
+        if (result.Ok && command.Type == StewardCommandTypes.AppMessage)
+            // every answer to an app goes this way: not worth a line each
+            Log.Debug("ACPitwall command {Id}: {Type} car {CarId}", command.Id, command.Type, command.CarId);
+        else if (result.Ok)
             Log.Information("ACPitwall command {Id}: {Type} car {CarId}", command.Id, command.Type, command.CarId);
         else
             Log.Warning("ACPitwall command {Id}: {Type} car {CarId} refused: {Error} {Detail}", command.Id, command.Type, command.CarId, result.Error, result.Detail);
@@ -162,7 +184,8 @@ internal sealed class StewardCommandExecutor
             return Ok();
         }
 
-        if (!StewardCommandTypes.All.Contains(command.Type ?? ""))
+        var appMessage = command.Type == StewardCommandTypes.AppMessage && _target.AppMessagesSupported;
+        if (!appMessage && !StewardCommandTypes.All.Contains(command.Type ?? ""))
             return Error(StewardCommandErrors.UnknownType, $"unknown command type \"{command.Type}\"");
 
         if (command.CarId is not { } carId || carId < 0 || carId >= _target.CarCount)
@@ -216,6 +239,11 @@ internal sealed class StewardCommandExecutor
 
             case StewardCommandTypes.Disqualify:
                 return await DisqualifyAsync(command, carId, guid, Acted, Error);
+
+            case StewardCommandTypes.AppMessage:
+                if (string.IsNullOrEmpty(command.Payload) || command.Payload.Length > StewardAppMessages.MaxOutgoing || !StewardAppFrames.IsText(command.Payload))
+                    return Error(StewardCommandErrors.Invalid, $"payload must have 1 to {StewardAppMessages.MaxOutgoing} printable ASCII characters");
+                return Acted(_target.SendAppMessage(carId, guid, command.Payload));
         }
 
         return Error(StewardCommandErrors.UnknownType, $"unknown command type \"{command.Type}\"");

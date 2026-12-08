@@ -32,6 +32,8 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public float? X { get; init; }
     public float? Y { get; init; }
     public float? Z { get; init; }
+    /// <summary>app_message: the message of the driver's Steward app (printable ASCII, opaque to AssettoServer).</summary>
+    public string? Payload { get; init; }
 
     public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
 }
@@ -48,6 +50,18 @@ internal static class StewardEventKinds
 
     /// <summary>What this build reports, sent with every poll (eventCapabilities) so ACPitwall asks only for these.</summary>
     public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision];
+
+    /// <summary>
+    /// app_message: a message of the driver's Steward app (StewardAppMessages). Offered only while the app messages are
+    /// on (bridge enabled and client messages on), so it is not in <see cref="All"/>.
+    /// </summary>
+    public const string AppMessage = "app_message";
+
+    /// <summary>Every kind this build knows, in the order of the poll lists.</summary>
+    public static readonly IReadOnlyList<string> Known = [..All, AppMessage];
+
+    /// <summary>What this build reports now: <see cref="All"/>, plus app_message while the app messages are on.</summary>
+    public static IReadOnlyList<string> Reported(bool appMessages) => appMessages ? Known : All;
 }
 
 internal static class StewardEventReasons
@@ -89,13 +103,13 @@ internal sealed class StewardEventQueue
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>The kinds ACPitwall asked for, in the order of <see cref="StewardEventKinds.All"/>.</summary>
+    /// <summary>The kinds ACPitwall asked for, in the order of <see cref="StewardEventKinds.Known"/>.</summary>
     public IReadOnlyList<string> Wanted
     {
         get
         {
             var wanted = _wanted;
-            return StewardEventKinds.All.Where(wanted.Contains).ToArray();
+            return StewardEventKinds.Known.Where(wanted.Contains).ToArray();
         }
     }
 
@@ -107,7 +121,7 @@ internal sealed class StewardEventQueue
     /// </summary>
     public void SetWanted(IEnumerable<string> kinds)
     {
-        var wanted = new HashSet<string>(kinds.Where(StewardEventKinds.All.Contains), StringComparer.Ordinal);
+        var wanted = new HashSet<string>(kinds.Where(StewardEventKinds.Known.Contains), StringComparer.Ordinal);
         lock (_lock)
         {
             _wanted = wanted;

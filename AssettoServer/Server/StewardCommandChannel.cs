@@ -48,7 +48,9 @@ internal sealed class StewardCommandChannel : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.All, stoppingToken, StewardEventKinds.All, _events.Wanted);
+            var appMessages = _executor.AppMessages;
+            var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.Offered(appMessages), stoppingToken,
+                StewardEventKinds.Reported(appMessages), _events.Wanted);
             switch (poll.Status)
             {
                 case StewardPollStatus.Disabled:
