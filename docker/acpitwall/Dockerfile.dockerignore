@@ -1,0 +1,8 @@
+# Build context of docker/acpitwall/Dockerfile (BuildKit reads <Dockerfile>.dockerignore next to the Dockerfile).
+.git
+.beads
+**/bin
+**/obj
+out-*
+docker-server-manager
+*.sln
