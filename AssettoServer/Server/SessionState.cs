@@ -1,8 +1,10 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using AssettoServer.Server.Configuration.Kunos;
 using AssettoServer.Shared.Model;
+using Serilog;
 
 namespace AssettoServer.Server;
 
@@ -42,6 +44,8 @@ public class SessionState
     public Dictionary<byte, EntryCarResult>? Results { get; set; }
     public IEnumerable<IEntryCar<IClient>>? Grid { get; set; }
     public bool IsReversedGridRace { get; internal set; }
+    internal KunosResultArchive ResultArchive { get; } = new();
+    internal bool StewardPreapplied { get; set; }
     internal bool RaceStarted { get; set; }
     internal int InvertedGridSlots { get; set; }
     internal long ResultsSentAtMilliseconds { get; set; }
@@ -66,11 +70,8 @@ public class SessionState
 
         if (!isRace && cuts != 0)
         {
-            if (!SessionOverFlag)
-                return true;
-
-            result.HasCompletedLastLap = true;
-            return false;
+            result.HasCompletedLastLap = SessionOverFlag;
+            return true;
         }
 
         result.LastLap = lapTime;
@@ -126,8 +127,59 @@ public class SessionState
         return fastestLap * percentage / 100;
     }
 
+    internal bool ApplyStewardPenalties(IReadOnlyCollection<StewardPenalty> decisions)
+    {
+        if (Configuration.Type != SessionType.Race)
+            return decisions.Count == 0;
+
+        var penaltiesByDriver = new Dictionary<(ulong Guid, string CarModel), List<EntryCarPenalty>>();
+        var penaltyIds = new HashSet<Guid>();
+        foreach (var decision in decisions)
+        {
+            if (decision is null || decision.Id == Guid.Empty || !penaltyIds.Add(decision.Id) ||
+                string.IsNullOrEmpty(decision.CarModel) ||
+                !ulong.TryParse(decision.Guid, NumberStyles.None, CultureInfo.InvariantCulture, out ulong guid) || guid == 0)
+            {
+                return false;
+            }
+
+            var driver = (guid, decision.CarModel);
+            if (!penaltiesByDriver.TryGetValue(driver, out var penalties))
+                penaltiesByDriver[driver] = penalties = [];
+
+            penalties.Add(new EntryCarPenalty(decision.Id, decision.Milliseconds, decision.Disqualified, decision.Reason));
+        }
+
+        var matchedDrivers = new HashSet<(ulong Guid, string CarModel)>();
+        foreach (var (carModel, result) in ResultArchive.GetDrivers())
+        {
+            var driver = (result.Guid, carModel);
+            if (penaltiesByDriver.TryGetValue(driver, out var penalties))
+            {
+                result.SetStewardPenalties(penalties);
+                matchedDrivers.Add(driver);
+            }
+            else
+            {
+                result.SetStewardPenalties([]);
+            }
+        }
+
+        if (matchedDrivers.Count != penaltiesByDriver.Count)
+            Log.Warning("No result found for {UnmatchedDrivers} penalized driver(s)", penaltiesByDriver.Count - matchedDrivers.Count);
+
+        uint position = 0;
+        foreach (var entry in GetStandings())
+            entry.Value.RacePos = position++;
+
+        return true;
+    }
+
     internal IEnumerable<KeyValuePair<byte, EntryCarResult>> GetStandings() => Configuration.Type == SessionType.Race
-        ? Results!.OrderByDescending(entry => entry.Value.NumLaps).ThenBy(entry => entry.Value.TotalTime).ThenBy(entry => entry.Key)
+        ? Results!.OrderBy(entry => entry.Value.Disqualified)
+            .ThenByDescending(entry => entry.Value.NumLaps)
+            .ThenBy(entry => entry.Value.ClassifiedTime)
+            .ThenBy(entry => entry.Key)
         : Results!.OrderBy(entry => entry.Value.BestLap).ThenBy(entry => entry.Key);
 
     internal void SetGrid(IEnumerable<IEntryCar<IClient>> entryCars, SessionState? previous, int reversedPositions)
@@ -140,7 +192,7 @@ public class SessionState
             foreach (var (id, result) in previous.GetStandings())
             {
                 var car = cars[id];
-                if (car is { Client: { } driver, IsSpectator: false } && driver.Guid == result.Guid
+                if (!result.Disqualified && car is { Client: { } driver, IsSpectator: false } && driver.Guid == result.Guid
                     && (IsReversedGridRace ? result.HasCompletedLastLap : result.BestLap != EntryCarResult.NoLapTime))
                 {
                     ranked.Add(car);
@@ -156,7 +208,7 @@ public class SessionState
 
             foreach (var (id, result) in previous!.GetStandings())
             {
-                if (result.NumLaps > 0 && cars.TryGetValue(id, out var car)
+                if ((result.NumLaps > 0 || result.Disqualified) && cars.TryGetValue(id, out var car)
                     && car is { Client: { } driver, IsSpectator: false } && driver.Guid == result.Guid)
                 {
                     ranked.Add(car);

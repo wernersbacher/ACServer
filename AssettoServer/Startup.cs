@@ -54,6 +54,8 @@ public class Startup
     {
         builder.RegisterInstance(_configuration);
         builder.RegisterInstance(_loader);
+        var stewardship = StewardAdjudicationBridge.FromEnvironment();
+        builder.RegisterInstance(stewardship);
         
         // Services are started sequentially, some services depend on others so order is important
         builder.RegisterType<EntryCarManager>().AsSelf().As<IHostedService>().SingleInstance();     
@@ -124,7 +126,7 @@ public class Startup
         
         void RegisterLegacyPluginInterface()
         {
-            if (_configuration.Extra.EnableLegacyPluginInterface)
+            if (_configuration.Extra.EnableLegacyPluginInterface || stewardship.IsEnabled)
             {
                 builder.RegisterType<UdpPluginServer>().AsSelf().As<IHostedService>().SingleInstance();
             }

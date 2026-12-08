@@ -165,7 +165,7 @@ public class SessionTests
 
         Assert.That(qualifying.GetQualifyingOverTime(120), Is.EqualTo(108_000));
         clock = start + qualifying.TimeLimitMilliseconds;
-        Assert.That(qualifying.TryRecordLap(cuts, 86_000, 1, 0, false), Is.False);
+        Assert.That(qualifying.TryRecordLap(cuts, 86_000, 1, 0, false), Is.True);
         Assert.That(cuts.HasCompletedLastLap, Is.True);
         Assert.That(cuts.BestLap, Is.EqualTo(EntryCarResult.NoLapTime));
     }

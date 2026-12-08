@@ -125,6 +125,7 @@ public class UdpPluginServer : BackgroundService
         {
             _sessionManager.SessionChanged -= OnSessionChanged;
             _sessionManager.SessionFinished -= SendEndSession;
+            _sessionManager.LapRecorded -= OnLapRecorded;
             _chatService.MessageReceived -= OnChatMessage;
             _entryCarManager.ClientConnected -= OnClientConnected;
             _entryCarManager.ClientDisconnected -= OnClientDisconnected;
@@ -142,13 +143,16 @@ public class UdpPluginServer : BackgroundService
         byte[] buffer = new byte[1500];
         var address = new SocketAddress(AddressFamily.InterNetwork);
 
-        SendPacket(new Version{ ProtocolVersion = RequiredProtocolVersion });
-        SendSessionInfo(-1, true);
         _sessionManager.SessionChanged += OnSessionChanged;
         _sessionManager.SessionFinished += SendEndSession;
+        _sessionManager.LapRecorded += OnLapRecorded;
         _chatService.MessageReceived += OnChatMessage;
         _entryCarManager.ClientConnected += OnClientConnected;
         _entryCarManager.ClientDisconnected += OnClientDisconnected;
+
+        SendPacket(new Version { ProtocolVersion = RequiredProtocolVersion });
+        SendSessionInfo(-1, true);
+        _sessionManager.NotifyUdpPluginReady();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -174,9 +178,6 @@ public class UdpPluginServer : BackgroundService
 
     private void OnSessionChanged(SessionManager sender, SessionChangedEventArgs args)
     {
-        if (args.PreviousSession is { HasSentRaceOverPacket: false })
-            SendEndSession();
-
         SendSessionInfo((short)args.NextSession.Configuration.Id, true);
     }
 
@@ -356,10 +357,10 @@ public class UdpPluginServer : BackgroundService
         }
     }
 
-    private void SendEndSession()
+    private void SendEndSession(string? resultFileName)
     {
-        // TODO usually includes http link to result.json
-        SendPacket(new EndSession());
+        if (resultFileName != null)
+            SendPacket(new EndSession { ReportJsonFilename = resultFileName });
     }
     
     private void SendSessionInfo(short sessionId, bool isNew)
@@ -420,14 +421,12 @@ public class UdpPluginServer : BackgroundService
     private void DetachClient(ACTcpClient client)
     {
         client.FirstUpdateSent -= OnClientFirstUpdate;
-        client.LapCompleted -= OnLapCompleted;
         client.Collision -= OnClientEvent;
     }
 
     private void OnClientConnected(ACTcpClient client, EventArgs args)
     {
         client.FirstUpdateSent += OnClientFirstUpdate;
-        client.LapCompleted += OnLapCompleted;
         client.Collision += OnClientEvent;
             
         SendPacket(new CarConnected
@@ -453,8 +452,8 @@ public class UdpPluginServer : BackgroundService
         });
     }
 
-    private void OnLapCompleted(ACTcpClient sender, LapCompletedEventArgs args)
+    private void OnLapRecorded(LapCompletedOutgoing packet)
     {
-        SendPacket(args.Packet);
+        SendPacket(packet);
     }
 }

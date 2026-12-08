@@ -44,7 +44,7 @@ public readonly record struct SessionInfo : IOutgoingNetworkPacket
         writer.Write(SessionWaitTime);
         writer.Write(AmbientTemperature);
         writer.Write(RoadTemperature);
-        writer.WriteUTF32String(WeatherGraphics);
+        writer.WriteUTF8String(WeatherGraphics);
         writer.Write(ElapsedMs);
     }
 }

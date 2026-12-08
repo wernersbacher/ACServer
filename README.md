@@ -10,6 +10,14 @@ This is a fork of https://github.com/Niewiarowski/AssettoServer.
 ## Documentation
 For more information on configuration, admin commands, etc. also check out our [website](https://assettoserver.org/).
 
+## Racing with ACPitwall
+
+AssettoServer saves completed sessions as Kunos-compatible JSON under `results/`. With the legacy UDP interface enabled, it sends the filename in `EndSession` after the results screen.
+
+ACPitwall can opt in per server slot or Race Node and launch AssettoServer with `ACPITWALL_STEWARD_URL` and `ACPITWALL_STEWARD_TOKEN`. The URL must be an HTTP loopback address. The two variables enable the legacy UDP interface for that process. AssettoServer waits for ACPitwall's decisions before sending the final classification. Exported results keep driven times and penalties separate.
+
+If the Steward bridge is unavailable at the finish, AssettoServer publishes the driven result for ACPitwall to review. Automatic reverse-grid races in this mode require an adjudicated result file.
+
 ## Getting help
 If you have trouble setting up a server feel free to visit the #server-troubleshooting channel on our [Discord](https://discord.gg/uXEXRcSkyz).
 

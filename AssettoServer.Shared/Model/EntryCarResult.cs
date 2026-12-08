@@ -15,6 +15,12 @@ public class EntryCarResult
     public uint LastLap { get; set; } = NoLapTime;
     public bool HasCompletedLastLap { get; set; } = false;
     public uint RacePos { get; set; } = 0;
+    public IReadOnlyList<EntryCarPenalty> StewardPenalties { get; private set; } = [];
+    public ulong PenaltyMilliseconds { get; private set; }
+    public bool Disqualified { get; private set; }
+    public ulong ClassifiedTime => Disqualified || NumLaps == 0 ? TotalTime : TotalTime + PenaltyMilliseconds;
+    public uint WireRaceTime => Disqualified ? uint.MaxValue : (uint)Math.Min(ClassifiedTime, uint.MaxValue);
+    public ushort WireRaceLaps => Disqualified ? (ushort)0 : (ushort)Math.Min(NumLaps, ushort.MaxValue);
 
     public EntryCarResult(IClient? client)
     {
@@ -24,5 +30,18 @@ public class EntryCarResult
         Name = client.Name ?? "";
         Team = client.Team ?? "";
         NationCode = client.NationCode ?? "";
+    }
+
+    public void SetStewardPenalties(IReadOnlyList<EntryCarPenalty> penalties)
+    {
+        StewardPenalties = penalties;
+        PenaltyMilliseconds = 0;
+        Disqualified = false;
+
+        foreach (var penalty in penalties)
+        {
+            PenaltyMilliseconds += penalty.Milliseconds;
+            Disqualified |= penalty.Disqualified;
+        }
     }
 }

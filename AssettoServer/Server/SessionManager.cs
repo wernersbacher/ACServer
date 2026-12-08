@@ -27,7 +27,14 @@ public class SessionManager : BackgroundLifecycleService
     private readonly EntryCarManager _entryCarManager;
     private readonly Lazy<WeatherManager> _weatherManager;
     private readonly IHostApplicationLifetime _applicationLifetime;
+    private readonly StewardAdjudicationBridge? _stewardBridge;
     private volatile SessionState _currentSession = null!;
+    private Task<StewardDecisions?>? _stewardFinalization;
+    private int _sessionSequence;
+    private int _lapEvents;
+    private string? _resultFilename;
+    private bool _resultAnnounced;
+    private volatile bool _udpPluginReady;
 
     public int CurrentSessionIndex => CurrentSession?.Configuration.Id ?? -1;
     public bool IsLastRaceInverted => CurrentSession?.IsReversedGridRace == true;
@@ -55,19 +62,29 @@ public class SessionManager : BackgroundLifecycleService
     /// Fires when a new session is started.
     /// </summary>
     public event EventHandler<SessionManager, SessionChangedEventArgs>? SessionChanged;
-    internal event Action? SessionFinished;
+    internal event Action<string?>? SessionFinished;
+    internal event Action<LapCompletedOutgoing>? LapRecorded;
 
     public SessionManager(ACServerConfiguration configuration,
         Func<SessionConfiguration, SessionState> sessionStateFactory,
         EntryCarManager entryCarManager,
         Lazy<WeatherManager> weatherManager,
         IHostApplicationLifetime applicationLifetime)
+        : this(configuration, sessionStateFactory, entryCarManager, weatherManager, applicationLifetime, null) { }
+
+    public SessionManager(ACServerConfiguration configuration,
+        Func<SessionConfiguration, SessionState> sessionStateFactory,
+        EntryCarManager entryCarManager,
+        Lazy<WeatherManager> weatherManager,
+        IHostApplicationLifetime applicationLifetime,
+        StewardAdjudicationBridge? stewardBridge)
     {
         _configuration = configuration;
         _sessionStateFactory = sessionStateFactory;
         _entryCarManager = entryCarManager;
         _weatherManager = weatherManager;
         _applicationLifetime = applicationLifetime;
+        _stewardBridge = stewardBridge;
 
         _entryCarManager.ClientConnected += OnClientConnected;
     }
@@ -94,12 +111,18 @@ public class SessionManager : BackgroundLifecycleService
 
     private void UpdateSession()
     {
+        if (!_udpPluginReady && (_configuration.Extra.EnableLegacyPluginInterface || _stewardBridge?.IsEnabled == true))
+            return;
+
         var session = CurrentSession;
         long now = ServerTimeMilliseconds;
         if (session.HasSentRaceOverPacket)
         {
             if (now - session.ResultsSentAtMilliseconds >= _configuration.Server.ResultScreenTime * 1000L)
+            {
+                AnnounceFinishedSession();
                 AdvanceSession();
+            }
         }
         else if (session.Configuration.Type == SessionType.Race)
         {
@@ -150,15 +173,46 @@ public class SessionManager : BackgroundLifecycleService
     {
         bool isRace = session.Configuration.Type == SessionType.Race;
         session.OverTimeMilliseconds = overTime;
-        if (now - session.EndTimeMilliseconds < overTime &&
-            _entryCarManager.EntryCars.Any(car => car is { IsSpectator: false, Client.HasSentFirstUpdate: true }
-                && !session.Results![car.SessionId].HasCompletedLastLap
-                && (isRace || car.Status.Velocity.LengthSquared() > 5)))
+        if (_stewardFinalization == null)
         {
-            return;
+            if (now - session.EndTimeMilliseconds < overTime &&
+                _entryCarManager.EntryCars.Any(car => car is { IsSpectator: false, Client.HasSentFirstUpdate: true }
+                    && !session.Results![car.SessionId].HasCompletedLastLap
+                    && (isRace || car.Status.Velocity.LengthSquared() > 5)))
+            {
+                return;
+            }
+
+            if (_stewardBridge is { IsEnabled: true })
+                _stewardFinalization = _stewardBridge.FinalizeAsync(_sessionSequence, session.Configuration.Type, _lapEvents,
+                    _applicationLifetime.ApplicationStopping);
         }
 
-        session.ResultsSentAtMilliseconds = now;
+        if (_stewardFinalization is { } finalization)
+        {
+            if (!finalization.IsCompleted)
+                return;
+
+            if (finalization.IsCompletedSuccessfully && finalization.Result is { } decisions &&
+                (decisions.Laps == null || decisions.Laps.All(lap => lap != null)) &&
+                (decisions.Penalties == null || decisions.Penalties.All(penalty => penalty != null)) &&
+                session.ResultArchive.ApplyStewardLapDecisions(decisions.Laps ?? [], validateOnly: true) &&
+                session.ApplyStewardPenalties(decisions.Penalties ?? []))
+            {
+                session.ResultArchive.ApplyStewardLapDecisions(decisions.Laps ?? []);
+                session.StewardPreapplied = true;
+                _entryCarManager.BroadcastPacket(CreateLapCompletedPacket(0xFF, 0, 0));
+            }
+            else
+            {
+                Log.Warning("Publishing unadjusted results for session {Session}. ACPitwall can review the exported result", _sessionSequence);
+            }
+
+            _stewardFinalization = null;
+        }
+
+        _resultFilename = KunosResultsWriter.Write(_configuration, session);
+        session.ResultsSentAtMilliseconds = ServerTimeMilliseconds;
         session.HasSentRaceOverPacket = true;
         _entryCarManager.BroadcastPacket(new RaceOver
         {
@@ -166,7 +220,17 @@ public class SessionManager : BackgroundLifecycleService
             PickupMode = true,
             Results = new(session.Results!)
         });
-        SessionFinished?.Invoke();
+    }
+
+    internal void NotifyUdpPluginReady() => _udpPluginReady = true;
+
+    private void AnnounceFinishedSession()
+    {
+        if (_resultAnnounced || CurrentSession is not { HasSentRaceOverPacket: true } || _resultFilename == null)
+            return;
+
+        _resultAnnounced = true;
+        SessionFinished?.Invoke(_resultFilename);
     }
 
     public bool OnLapCompleted(ACTcpClient client, LapCompletedIncoming lap)
@@ -186,6 +250,8 @@ public class SessionManager : BackgroundLifecycleService
 
             var packet = CreateLapCompletedPacket(client.SessionId, lap.LapTime, lap.Cuts);
             _entryCarManager.BroadcastPacket(packet);
+            _lapEvents++;
+            LapRecorded?.Invoke(packet);
             return packet;
         }
     }
@@ -193,7 +259,7 @@ public class SessionManager : BackgroundLifecycleService
     private bool RecordLap(ACTcpClient client, LapCompletedIncoming lap)
     {
         var session = CurrentSession;
-        if (client.EntryCar.Client != client || client.EntryCar.IsSpectator ||
+        if (_stewardFinalization != null || client.EntryCar.Client != client || client.EntryCar.IsSpectator ||
             !session.Results!.TryGetValue(client.SessionId, out var result) || result.Guid != client.Guid)
             return false;
 
@@ -201,17 +267,22 @@ public class SessionManager : BackgroundLifecycleService
         if (!accepted)
             return false;
 
+        if (session.Configuration is not { Type: SessionType.Practice, Infinite: true })
+            session.ResultArchive.RecordLap(client.EntryCar, result, lap, session.SessionTimeMilliseconds);
         _configuration.Server.DynamicTrack.TotalLapCount++;
         Log.Information("Lap completed by {ClientName}, {NumCuts} cuts, laptime {LapTime}",
             client.Name, lap.Cuts, TimeSpan.FromMilliseconds(lap.LapTime).ToString(@"mm\:ss\.ffff"));
 
         if (session.Configuration.Type == SessionType.Race)
-        {
-            uint position = 0;
-            foreach (var standing in session.GetStandings())
-                standing.Value.RacePos = position++;
-        }
+            UpdateRacePositions(session);
         return true;
+    }
+
+    private static void UpdateRacePositions(SessionState session)
+    {
+        uint position = 0;
+        foreach (var standing in session.GetStandings())
+            standing.Value.RacePos = position++;
     }
 
     internal void SendLapStandings()
@@ -236,8 +307,8 @@ public class SessionManager : BackgroundLifecycleService
                 .Select((result, index) => new LapCompletedOutgoing.CompletedLap
                 {
                     SessionId = result.Key,
-                    LapTime = isRace ? result.Value.TotalTime : result.Value.BestLap,
-                    NumLaps = (ushort)result.Value.NumLaps,
+                    LapTime = isRace ? result.Value.WireRaceTime : result.Value.BestLap,
+                    NumLaps = isRace ? result.Value.WireRaceLaps : (ushort)result.Value.NumLaps,
                     HasCompletedLastLap = (byte)(result.Value.HasCompletedLastLap ? 1 : 0),
                     RacePos = (byte)index,
                 })
@@ -257,9 +328,38 @@ public class SessionManager : BackgroundLifecycleService
     {
         lock (_sessionLock)
         {
-            var results = CurrentSession.Results!;
+            var session = CurrentSession;
+            if (_stewardFinalization != null || session.HasSentRaceOverPacket)
+                return;
+
+            var results = session.Results!;
+            if (session.Configuration is { Type: SessionType.Practice, Infinite: true })
+            {
+                if (results[client.SessionId].Guid != client.Guid)
+                    results[client.SessionId] = new EntryCarResult(client);
+                return;
+            }
+
             if (results[client.SessionId].Guid != client.Guid)
-                results[client.SessionId] = new EntryCarResult(client);
+            {
+                var previous = session.ResultArchive.FindDriver(client.Guid, client.EntryCar.Model);
+                if (previous != null)
+                {
+                    byte? previousSlot = results.Where(pair => ReferenceEquals(pair.Value, previous))
+                        .Select(pair => (byte?)pair.Key).FirstOrDefault();
+                    if (previousSlot is { } slot)
+                    {
+                        if (_entryCarManager.EntryCars[slot].Client?.Guid == client.Guid)
+                            previous = null;
+                        else
+                            results[slot] = new EntryCarResult(null);
+                    }
+                }
+
+                results[client.SessionId] = previous ?? new EntryCarResult(client);
+            }
+
+            session.ResultArchive.ObserveDriver(client.EntryCar, results[client.SessionId]);
         }
     }
 
@@ -267,7 +367,8 @@ public class SessionManager : BackgroundLifecycleService
     {
         lock (_sessionLock)
         {
-            SetSessionCore(sessionId);
+            if (_stewardFinalization == null)
+                SetSessionCore(sessionId);
         }
     }
 
@@ -284,7 +385,7 @@ public class SessionManager : BackgroundLifecycleService
             }
 
             bool isCurrent = change.SessionIndex == CurrentSessionIndex;
-            if (isCurrent && IsClientLoading)
+            if (isCurrent && (IsClientLoading || _stewardFinalization != null))
                 return false;
 
             var old = _configuration.Sessions[change.SessionIndex];
@@ -312,10 +413,16 @@ public class SessionManager : BackgroundLifecycleService
 
     private void SetSessionCore(int sessionId, bool reverseGrid = false, bool restart = false)
     {
+        AnnounceFinishedSession();
         var previous = CurrentSession;
         var configuration = _configuration.Sessions[sessionId];
         var next = _sessionStateFactory(configuration);
         next.Results = _entryCarManager.EntryCars.ToDictionary(car => car.SessionId, car => new EntryCarResult(car.Client));
+        if (configuration is not { Type: SessionType.Practice, Infinite: true })
+        {
+            foreach (var car in _entryCarManager.EntryCars.Where(car => car.Client != null))
+                next.ResultArchive.ObserveDriver(car, next.Results[car.SessionId]);
+        }
         next.StartTimeMilliseconds = ServerTimeMilliseconds;
         if (configuration.Type == SessionType.Race)
             next.StartTimeMilliseconds += configuration.WaitTime * 1000L;
@@ -336,6 +443,10 @@ public class SessionManager : BackgroundLifecycleService
         }
 
         _configuration.Server.DynamicTrack.TransferSession();
+        _sessionSequence++;
+        _lapEvents = 0;
+        _resultFilename = null;
+        _resultAnnounced = false;
         _currentSession = next;
 
         var sessionLength = configuration switch
@@ -357,7 +468,7 @@ public class SessionManager : BackgroundLifecycleService
     {
         lock (_sessionLock)
         {
-            if (IsClientLoading)
+            if (IsClientLoading || _stewardFinalization != null)
                 return false;
 
             SetSessionCore(CurrentSessionIndex, CurrentSession.IsReversedGridRace, restart: true);
@@ -389,13 +500,17 @@ public class SessionManager : BackgroundLifecycleService
 
     private bool AdvanceSession(bool allowReversedGrid = true)
     {
-        if (IsClientLoading)
+        if (IsClientLoading || _stewardFinalization != null)
             return false;
 
+        // A managed heat always uses the same durably published classification as ACPitwall.
+        bool canReverse = _stewardBridge?.IsEnabled != true ||
+            (CurrentSession is { StewardPreapplied: true } && _resultFilename != null);
         var target = GetNextSession(_configuration.Sessions.Count, CurrentSession,
-            allowReversedGrid && _configuration.Server.InvertedGridPositions != 0, _configuration.Server.Loop);
+            allowReversedGrid && canReverse && _configuration.Server.InvertedGridPositions != 0, _configuration.Server.Loop);
         if (target is not { } next)
         {
+            AnnounceFinishedSession();
             Log.Information("Set LOOP_MODE=1 in the server_cfg.ini to loop sessions");
             _applicationLifetime.StopApplication();
             return false;
@@ -473,6 +588,16 @@ public class SessionManager : BackgroundLifecycleService
     {
         _timeSource.Start();
         NextSession();
+        return Task.CompletedTask;
+    }
+
+    public override Task StoppingAsync(CancellationToken cancellationToken)
+    {
+        lock (_sessionLock)
+        {
+            AnnounceFinishedSession();
+        }
+
         return Task.CompletedTask;
     }
 }

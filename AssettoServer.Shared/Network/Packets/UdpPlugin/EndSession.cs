@@ -1,5 +1,4 @@
-﻿using System.Text;
-using AssettoServer.Shared.Network.Packets.Outgoing;
+﻿using AssettoServer.Shared.Network.Packets.Outgoing;
 
 namespace AssettoServer.Shared.Network.Packets.UdpPlugin;
 
@@ -10,6 +9,6 @@ public readonly record struct EndSession : IOutgoingNetworkPacket
     public void ToWriter(ref PacketWriter writer)
     {
         writer.Write((byte)UdpPluginProtocol.EndSession);
-        writer.WriteString(ReportJsonFilename, Encoding.UTF8);
+        writer.WriteUTF32String(ReportJsonFilename);
     }
 }

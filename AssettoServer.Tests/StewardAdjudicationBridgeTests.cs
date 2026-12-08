@@ -1,0 +1,59 @@
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using AssettoServer.Server;
+using AssettoServer.Server.Configuration;
+using AssettoServer.Shared.Model;
+
+namespace AssettoServer.Tests;
+
+public class StewardAdjudicationBridgeTests
+{
+    [Test]
+    public async Task SendsSessionAndLapFenceAndReceivesStewardDecisions()
+    {
+        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token",
+            new CallbackHandler(async request =>
+            {
+                Assert.That(request.Method, Is.EqualTo(HttpMethod.Post));
+                Assert.That(request.Headers.Authorization?.ToString(), Is.EqualTo("Bearer test-token"));
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                Assert.That(body.RootElement.GetProperty("session").GetInt32(), Is.EqualTo(4));
+                Assert.That(body.RootElement.GetProperty("type").GetString(), Is.EqualTo("race"));
+                Assert.That(body.RootElement.GetProperty("lapEvents").GetInt32(), Is.EqualTo(6));
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"penalties":[{"id":"7e797af0-7617-4e16-9e45-35f920c5a021","guid":"42","carModel":"abarth500","milliseconds":5000,"disqualified":false,"reason":"Track limits"}],
+                         "laps":[{"guid":"42","carModel":"abarth500","lapTimeMilliseconds":90000,"cuts":2}]}
+                        """)
+                };
+            }));
+
+        var decisions = await bridge.FinalizeAsync(4, SessionType.Race, 6, CancellationToken.None);
+        Assert.That(decisions?.Penalties?.Single().Milliseconds, Is.EqualTo(5000));
+        Assert.That(decisions?.Laps?.Single().LapTimeMilliseconds, Is.EqualTo(90000));
+    }
+
+    [Test]
+    public async Task RefusedFinalizationAllowsTheLegacyResultPath()
+    {
+        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finalize", "test-token",
+            new CallbackHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict))));
+
+        Assert.That(await bridge.FinalizeAsync(4, SessionType.Race, 6, CancellationToken.None), Is.Null);
+    }
+
+    [TestCase("http://192.0.2.1:8082/finalize", "test-token")]
+    [TestCase("http://127.0.0.1:8082/finalize", null)]
+    public void RequiresALocalAuthenticatedSteward(string endpoint, string? token)
+    {
+        Assert.That(() => new StewardAdjudicationBridge(endpoint, token), Throws.TypeOf<ConfigurationException>());
+    }
+
+    private sealed class CallbackHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => send(request);
+    }
+}
