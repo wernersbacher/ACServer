@@ -42,6 +42,11 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                     ghosting.RuleFor(g => g.UpdateTimeoutMs).GreaterThanOrEqualTo(200);
                     ghosting.RuleFor(g => g.MaxPingMs).GreaterThanOrEqualTo(0);
                     ghosting.RuleFor(g => g.HighPingGraceMs).GreaterThanOrEqualTo(0);
+                    ghosting.RuleFor(g => g.MaxPacketLossPercent).InclusiveBetween(0, 100);
+                    ghosting.RuleFor(g => g.MinUpdateRatePercent).InclusiveBetween(0, 100);
+                    ghosting.RuleFor(g => g.PacketLossWindowMs).InclusiveBetween(500, 10000);
+                    ghosting.RuleFor(g => g.PacketLossGraceMs).GreaterThanOrEqualTo(g => g.PacketLossWindowMs)
+                        .WithMessage("PacketLossGraceMs must be at least PacketLossWindowMs, otherwise a single short dropout makes a ghost");
                     ghosting.RuleFor(g => g.RecoveryStableMs).GreaterThanOrEqualTo(0);
                     ghosting.RuleFor(g => g.ReenableClearanceMeters).GreaterThanOrEqualTo(0);
                     ghosting.RuleFor(g => g.ReenableClearanceSeconds).InclusiveBetween(0, 5);

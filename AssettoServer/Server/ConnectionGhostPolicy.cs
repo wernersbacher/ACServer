@@ -10,7 +10,11 @@ public enum ConnectionGhostCause
     /// <summary>No position update arrived within UpdateTimeoutMs.</summary>
     UpdateTimeout,
     /// <summary>The ping stayed above MaxPingMs for HighPingGraceMs.</summary>
-    HighPing
+    HighPing,
+    /// <summary>More than MaxPacketLossPercent of the position updates were lost in the last PacketLossWindowMs, for PacketLossGraceMs.</summary>
+    PacketLoss,
+    /// <summary>Fewer than MinUpdateRatePercent of the expected position updates arrived in the last PacketLossWindowMs, for PacketLossGraceMs.</summary>
+    LowUpdateRate
 }
 
 internal enum ConnectionGhostTransition
@@ -30,6 +34,8 @@ internal sealed class ConnectionGhostPolicy
 {
     private readonly ConnectionGhostingConfiguration _configuration;
     private long _highPingSince = -1;
+    private long _packetLossSince = -1;
+    private long _lowRateSince = -1;
     private long _stableSince = -1;
 
     public bool IsGhost { get; private set; }
@@ -53,6 +59,14 @@ internal sealed class ConnectionGhostPolicy
     /// <param name="ping">Current ping in milliseconds</param>
     /// <param name="nearestOtherCarDistance">Distance to the nearest other car in meters, <see cref="float.PositiveInfinity"/> if there is none</param>
     public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance)
+        => Evaluate(now, lastPositionUpdateTime, ping, nearestOtherCarDistance, default);
+
+    /// <param name="now">Current server time in milliseconds</param>
+    /// <param name="lastPositionUpdateTime">Server time of the last accepted position update, 0 if unknown</param>
+    /// <param name="ping">Current ping in milliseconds</param>
+    /// <param name="nearestOtherCarDistance">Distance to the nearest other car in meters, <see cref="float.PositiveInfinity"/> if there is none</param>
+    /// <param name="lossStats">Position update loss and rate over the last PacketLossWindowMs, ignored while not valid</param>
+    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance, PositionUpdateLossStats lossStats)
     {
         if (IsKicked) return ConnectionGhostTransition.None;
 
@@ -67,12 +81,31 @@ internal sealed class ConnectionGhostPolicy
             _highPingSince = now;
         bool highPingExceeded = highPing && now - _highPingSince >= _configuration.HighPingGraceMs;
 
+        bool packetLoss = _configuration.MaxPacketLossPercent > 0 && lossStats.IsValid
+                          && lossStats.LossPercent > _configuration.MaxPacketLossPercent;
+        if (!packetLoss)
+            _packetLossSince = -1;
+        else if (_packetLossSince < 0)
+            _packetLossSince = now;
+        bool packetLossExceeded = packetLoss && now - _packetLossSince >= _configuration.PacketLossGraceMs;
+
+        bool lowRate = _configuration.MinUpdateRatePercent > 0 && lossStats.IsValid
+                       && lossStats.UpdateRatePercent < _configuration.MinUpdateRatePercent;
+        if (!lowRate)
+            _lowRateSince = -1;
+        else if (_lowRateSince < 0)
+            _lowRateSince = now;
+        bool lowRateExceeded = lowRate && now - _lowRateSince >= _configuration.PacketLossGraceMs;
+
         if (!IsGhost)
         {
-            if (!timedOut && !highPingExceeded) return ConnectionGhostTransition.None;
+            if (!timedOut && !packetLossExceeded && !lowRateExceeded && !highPingExceeded) return ConnectionGhostTransition.None;
 
             IsGhost = true;
-            Cause = timedOut ? ConnectionGhostCause.UpdateTimeout : ConnectionGhostCause.HighPing;
+            Cause = timedOut ? ConnectionGhostCause.UpdateTimeout
+                : packetLossExceeded ? ConnectionGhostCause.PacketLoss
+                : lowRateExceeded ? ConnectionGhostCause.LowUpdateRate
+                : ConnectionGhostCause.HighPing;
             GhostSince = now;
             _stableSince = -1;
             EventCount++;
@@ -87,7 +120,7 @@ internal sealed class ConnectionGhostPolicy
         }
 
         // Stricter than the trigger condition, so a connection hovering around the timeout does not flap
-        bool stable = !highPing && (!hasUpdateTime || updateAge <= StableUpdateAgeMs);
+        bool stable = !highPing && (!hasUpdateTime || updateAge <= StableUpdateAgeMs) && IsLossStable(lossStats);
         if (!stable)
         {
             _stableSince = -1;
@@ -115,6 +148,24 @@ internal sealed class ConnectionGhostPolicy
     private long StableUpdateAgeMs => Math.Max(1, _configuration.UpdateTimeoutMs / 2);
 
     /// <summary>
+    /// Loss at most half the limit and update rate at least halfway between the limit and 100 %, so a connection hovering
+    /// around a limit does not flap. Stats that are not valid yet impose no constraint.
+    /// </summary>
+    private bool IsLossStable(in PositionUpdateLossStats lossStats)
+    {
+        if (!lossStats.IsValid) return true;
+
+        if (_configuration.MaxPacketLossPercent > 0 && lossStats.LossPercent > _configuration.MaxPacketLossPercent / 2)
+            return false;
+
+        if (_configuration.MinUpdateRatePercent > 0
+            && lossStats.UpdateRatePercent < _configuration.MinUpdateRatePercent + (100 - _configuration.MinUpdateRatePercent) / 2)
+            return false;
+
+        return true;
+    }
+
+    /// <summary>
     /// Forgets everything, e.g. when the car gets a new player. A reconnecting player keeps the ghost phases of the session.
     /// </summary>
     public void Reset(int eventCount = 0)
@@ -126,6 +177,8 @@ internal sealed class ConnectionGhostPolicy
         GhostSince = 0;
         EventCount = eventCount;
         _highPingSince = -1;
+        _packetLossSince = -1;
+        _lowRateSince = -1;
         _stableSince = -1;
     }
 

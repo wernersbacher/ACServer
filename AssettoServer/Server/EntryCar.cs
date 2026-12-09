@@ -79,6 +79,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     private readonly EntryCarManager _entryCarManager;
     private readonly SessionManager _sessionManager;
     private readonly PositionUpdateSequencer _positionUpdateSequencer = new();
+    private readonly PositionUpdateLossTracker _positionUpdateLossTracker;
     private readonly CollisionState _collisions = new();
     private readonly System.Threading.Lock _collisionLock = new();
     private int _carResetGeneration;
@@ -115,6 +116,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         _entryCarManager = entryCarManager;
         _spline = spline;
         _aiStateFactory = aiStateFactory;
+        _positionUpdateLossTracker = new PositionUpdateLossTracker(configuration.Extra.Network.ConnectionGhosting.PacketLossWindowMs, configuration.Server.RefreshRateHz);
         OtherCarsLastSentUpdateTime = new long[entryCarManager.EntryCars.Length];
 
         AiPakSequenceIds = new byte[entryCarManager.EntryCars.Length];
@@ -188,6 +190,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         LastRemoteTimestamp = 0;
         LastPositionUpdateTime = 0;
         _positionUpdateSequencer.Reset();
+        _positionUpdateLossTracker.Reset();
         LastPingTime = 0;
         Ping = 0;
         ClockSync = new ClockSync(_configuration.Extra.Network.ClockSyncWindowSize, _configuration.Extra.Network.ClockSyncMaxSlewMs);
@@ -201,6 +204,9 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         // ACPitwall switched collisions off for this driver, not for whoever drives the car next
         SetCollisionsDisabled(CollisionDisableReason.Steward, false);
     }
+
+    /// <summary>Loss and rate of the position updates received over the last PacketLossWindowMs.</summary>
+    internal PositionUpdateLossStats GetPositionUpdateLossStats(long now) => _positionUpdateLossTracker.GetStats(now);
 
     internal void OnPingSampled(int roundTripTimeMs) => PingSampled?.Invoke(this, roundTripTimeMs);
 
@@ -221,6 +227,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
 
         long serverTime = _sessionManager.ServerTimeMilliseconds;
+        // Before the sequencer: a late update the sequencer drops still arrived and takes back a lost one
+        _positionUpdateLossTracker.Record(positionUpdate.PakSequenceId, serverTime);
         if (!_positionUpdateSequencer.TryAccept(positionUpdate.PakSequenceId, positionUpdate.LastRemoteTimestamp, serverTime,
                 _configuration.Extra.Network.RejectOutOfOrderUpdates))
         {

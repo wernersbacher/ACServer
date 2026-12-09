@@ -601,6 +601,619 @@ public class ConnectionGhostPolicyTests
         Assert.That(warning, Is.Null);
     }
 
+    // ---- Packet loss and low update rate ----
+
+    private const float NoCar = float.PositiveInfinity;
+
+    private static PositionUpdateLossStats Stats(float loss = 0, float rate = 100) => new(true, loss, rate);
+
+    private static PositionUpdateLossStats InvalidStats(float loss = 100, float rate = 0) => new(false, loss, rate);
+
+    private static ConnectionGhostingConfiguration LossConfig(float maxLoss = 20, float minRate = 50, int lossGrace = 1_000,
+        int maxPing = 350, int highPingGrace = 3_000, int maxEvents = 5, float clearance = 15) => new()
+    {
+        Enabled = true,
+        UpdateTimeoutMs = 1_000,
+        MaxPingMs = maxPing,
+        HighPingGraceMs = highPingGrace,
+        RecoveryStableMs = 3_000,
+        ReenableClearanceMeters = clearance,
+        MaxGhostEventsPerSession = maxEvents,
+        MaxPacketLossPercent = maxLoss,
+        MinUpdateRatePercent = minRate,
+        PacketLossWindowMs = 2_000,
+        PacketLossGraceMs = lossGrace
+    };
+
+    /// <summary>Evaluates with a fresh position update, a good ping and no car nearby.</summary>
+    private static ConnectionGhostTransition Eval(ConnectionGhostPolicy policy, long now, PositionUpdateLossStats stats, int ping = 50, float nearestCar = NoCar)
+        => policy.Evaluate(now, now - 25, ping, nearestCar, stats);
+
+    /// <summary>Evaluates every 100 ms in [from, to) with the same stats and returns the transitions.</summary>
+    private static List<ConnectionGhostTransition> EvalRange(ConnectionGhostPolicy policy, long from, long to, PositionUpdateLossStats stats, int ping = 50, float nearestCar = NoCar)
+    {
+        var transitions = new List<ConnectionGhostTransition>();
+        for (long now = from; now < to; now += 100)
+        {
+            var transition = Eval(policy, now, stats, ping, nearestCar);
+            if (transition != ConnectionGhostTransition.None)
+                transitions.Add(transition);
+        }
+
+        return transitions;
+    }
+
+    [Test]
+    public void NewCausesAreAppendedWithoutChangingExistingValues()
+    {
+        Assert.That((int)ConnectionGhostCause.None, Is.EqualTo(0));
+        Assert.That((int)ConnectionGhostCause.UpdateTimeout, Is.EqualTo(1));
+        Assert.That((int)ConnectionGhostCause.HighPing, Is.EqualTo(2));
+        Assert.That((int)ConnectionGhostCause.PacketLoss, Is.GreaterThan((int)ConnectionGhostCause.HighPing));
+        Assert.That((int)ConnectionGhostCause.LowUpdateRate, Is.GreaterThan((int)ConnectionGhostCause.HighPing));
+        Assert.That(ConnectionGhostCause.PacketLoss, Is.Not.EqualTo(ConnectionGhostCause.LowUpdateRate));
+    }
+
+    [Test]
+    public void ConfigurationDefaultsForPacketLoss()
+    {
+        var config = new ConnectionGhostingConfiguration();
+
+        Assert.That(config.MaxPacketLossPercent, Is.EqualTo(20f));
+        Assert.That(config.MinUpdateRatePercent, Is.EqualTo(50f));
+        Assert.That(config.PacketLossWindowMs, Is.EqualTo(2_000));
+        Assert.That(config.PacketLossGraceMs, Is.EqualTo(2_000));
+    }
+
+    [Test]
+    public void PacketLossGhostsOnlyAfterGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(Eval(policy, Start, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 500, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 999, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(policy.IsGhost, Is.False);
+
+        Assert.That(Eval(policy, Start + 1_000, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+        Assert.That(policy.GhostSince, Is.EqualTo(Start + 1_000));
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void PacketLossGraceRestartsWhenLossDropsBelowThreshold()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Eval(policy, Start, Stats(loss: 30));
+        Eval(policy, Start + 500, Stats(loss: 30));
+        Assert.That(Eval(policy, Start + 600, Stats(loss: 10)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 700, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_000, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_699, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+
+        Assert.That(Eval(policy, Start + 1_700, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void FlappingPacketLossShorterThanGraceDoesNotGhost()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        var transitions = new List<ConnectionGhostTransition>();
+        for (int i = 0; i < 30; i++)
+        {
+            transitions.AddRange(EvalRange(policy, Start + i * 1_000, Start + i * 1_000 + 900, Stats(loss: 50)));
+            transitions.AddRange(EvalRange(policy, Start + i * 1_000 + 900, Start + (i + 1) * 1_000, Stats(loss: 5)));
+        }
+
+        Assert.That(transitions, Is.Empty);
+    }
+
+    [Test]
+    public void PacketLossExactlyAtThresholdDoesNotGhost()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, Stats(loss: 20)), Is.Empty);
+    }
+
+    [Test]
+    public void PacketLossJustAboveThresholdGhosts()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 1_100, Stats(loss: 20.01f)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted }));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void ZeroMaxPacketLossDisablesPacketLossRule()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxLoss: 0));
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, Stats(loss: 100)), Is.Empty);
+    }
+
+    [Test]
+    public void InvalidStatsNeverGhost()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, InvalidStats(loss: 100, rate: 0)), Is.Empty);
+    }
+
+    [Test]
+    public void InvalidStatsInBetweenRestartPacketLossGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Eval(policy, Start, Stats(loss: 30));
+        Eval(policy, Start + 500, InvalidStats(loss: 30));
+        Assert.That(Eval(policy, Start + 600, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_500, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_600, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+    }
+
+    [Test]
+    public void ZeroPacketLossGraceGhostsOnFirstEvaluation()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(lossGrace: 0));
+
+        Assert.That(Eval(policy, Start, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void LowUpdateRateGhostsOnlyAfterGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(Eval(policy, Start, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 999, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(policy.IsGhost, Is.False);
+
+        Assert.That(Eval(policy, Start + 1_000, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void LowUpdateRateGraceRestartsWhenRateRecovers()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Eval(policy, Start, Stats(rate: 40));
+        Eval(policy, Start + 800, Stats(rate: 40));
+        Assert.That(Eval(policy, Start + 900, Stats(rate: 60)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_000, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_999, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.None));
+
+        Assert.That(Eval(policy, Start + 2_000, Stats(rate: 40)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+    }
+
+    [Test]
+    public void UpdateRateExactlyAtThresholdDoesNotGhost()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, Stats(rate: 50)), Is.Empty);
+    }
+
+    [Test]
+    public void UpdateRateJustBelowThresholdGhosts()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 1_100, Stats(rate: 49.99f)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted }));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+    }
+
+    [Test]
+    public void ZeroMinUpdateRateDisablesUpdateRateRule()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(minRate: 0));
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, Stats(rate: 0)), Is.Empty);
+    }
+
+    [Test]
+    public void InvalidStatsWithZeroRateNeverGhostForLowRate()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+
+        Assert.That(EvalRange(policy, Start, Start + 30_000, InvalidStats(loss: 0, rate: 0)), Is.Empty);
+    }
+
+    [Test]
+    public void DisablingPacketLossKeepsUpdateRateRule()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxLoss: 0));
+
+        Assert.That(EvalRange(policy, Start, Start + 1_100, Stats(loss: 90, rate: 10)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted }));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+    }
+
+    [Test]
+    public void DisablingUpdateRateKeepsPacketLossRule()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(minRate: 0));
+
+        Assert.That(EvalRange(policy, Start, Start + 1_100, Stats(loss: 90, rate: 10)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted }));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void TimeoutHasPriorityOverPacketLossAndLowRate()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(highPingGrace: 0));
+        var stats = Stats(loss: 90, rate: 10);
+
+        policy.Evaluate(Start, Start, 50, NoCar, stats);
+        Assert.That(policy.Evaluate(Start + 1_000, Start, 400, NoCar, stats), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.UpdateTimeout));
+    }
+
+    [Test]
+    public void PacketLossHasPriorityOverLowRateAndHighPing()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(highPingGrace: 0));
+        var stats = Stats(loss: 90, rate: 10);
+
+        Eval(policy, Start, stats);
+        Assert.That(Eval(policy, Start + 1_000, stats, ping: 400), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void LowRateHasPriorityOverHighPing()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(highPingGrace: 0));
+        var stats = Stats(loss: 0, rate: 10);
+
+        Eval(policy, Start, stats);
+        Assert.That(Eval(policy, Start + 1_000, stats, ping: 400), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+    }
+
+    [Test]
+    public void HighPingStillGhostsWhenItsGraceRunsOutFirst()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(highPingGrace: 0));
+
+        Assert.That(Eval(policy, Start, Stats(loss: 90, rate: 10), ping: 400), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.HighPing));
+    }
+
+    [Test]
+    public void PacketLossGhostKeptWhileLossAboveHalfThreshold()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 20_000, Stats(loss: 15)), Is.Empty);
+        Assert.That(EvalRange(policy, Start + 20_000, Start + 30_000, Stats(loss: 10.1f)), Is.Empty);
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void PacketLossGhostRecoversAtHalfThresholdAfterStableTime()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+        EvalRange(policy, Start + 1_100, Start + 5_000, Stats(loss: 15));
+
+        // First stable evaluation at Start + 5000, RecoveryStableMs is 3000
+        Assert.That(EvalRange(policy, Start + 5_000, Start + 8_000, Stats(loss: 10)), Is.Empty);
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(Eval(policy, Start + 8_000, Stats(loss: 10)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+        Assert.That(policy.IsGhost, Is.False);
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+    }
+
+    [Test]
+    public void PacketLossAboveHalfThresholdDuringRecoveryRestartsStableTime()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+
+        EvalRange(policy, Start + 2_000, Start + 4_500, Stats(loss: 0));
+        Eval(policy, Start + 4_500, Stats(loss: 12));
+        Assert.That(EvalRange(policy, Start + 4_600, Start + 7_600, Stats(loss: 0)), Is.Empty);
+
+        Assert.That(Eval(policy, Start + 7_600, Stats(loss: 0)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+    }
+
+    [Test]
+    public void LowRateGhostKeptUntilRateIsHalfwayToFull()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(rate: 40));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+
+        // Above the trigger threshold of 50 but below 50 + (100 - 50) / 2 = 75
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 20_000, Stats(rate: 70)), Is.Empty);
+        Assert.That(EvalRange(policy, Start + 20_000, Start + 30_000, Stats(rate: 74.9f)), Is.Empty);
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(EvalRange(policy, Start + 30_000, Start + 33_000, Stats(rate: 75)), Is.Empty);
+        Assert.That(Eval(policy, Start + 33_000, Stats(rate: 75)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+    }
+
+    [Test]
+    public void RecoveryThresholdFollowsTheConfiguredMinimumRate()
+    {
+        // With a minimum of 80 the connection is stable from 80 + (100 - 80) / 2 = 90 %
+        var policy = new ConnectionGhostPolicy(LossConfig(minRate: 80));
+        EvalRange(policy, Start, Start + 1_100, Stats(rate: 70));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.LowUpdateRate));
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 10_000, Stats(rate: 89.9f)), Is.Empty);
+        Assert.That(EvalRange(policy, Start + 10_000, Start + 13_100, Stats(rate: 90)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+    }
+
+    [Test]
+    public void RecoveryThresholdFollowsTheConfiguredMaximumLoss()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxLoss: 40));
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 50));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.PacketLoss));
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 10_000, Stats(loss: 20.1f)), Is.Empty);
+        Assert.That(EvalRange(policy, Start + 10_000, Start + 13_100, Stats(loss: 20)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+    }
+
+    [Test]
+    public void TimeoutGhostAlsoNeedsLowLossToRecover()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        policy.Evaluate(Start, Start, 50, NoCar, Stats());
+        Assert.That(policy.Evaluate(Start + 1_000, Start, 50, NoCar, Stats()), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.UpdateTimeout));
+
+        // Updates arrive again, but with 15 % loss the connection is not stable
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 10_000, Stats(loss: 15)), Is.Empty);
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(EvalRange(policy, Start + 10_000, Start + 13_100, Stats(loss: 5)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+    }
+
+    [Test]
+    public void InvalidStatsImposeNoRecoveryConstraint()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30, rate: 40));
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 4_100, InvalidStats(loss: 100, rate: 0)), Is.Empty);
+        Assert.That(Eval(policy, Start + 4_100, InvalidStats(loss: 100, rate: 0)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+    }
+
+    [Test]
+    public void DisabledRulesImposeNoRecoveryConstraint()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxLoss: 0, minRate: 0));
+        policy.Evaluate(Start, Start, 50, NoCar, Stats());
+        policy.Evaluate(Start + 1_000, Start, 50, NoCar, Stats());
+        Assert.That(policy.IsGhost, Is.True);
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 4_100, Stats(loss: 100, rate: 0)), Is.Empty);
+        Assert.That(Eval(policy, Start + 4_100, Stats(loss: 100, rate: 0)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+    }
+
+    [Test]
+    public void PacketLossRecoveryStillWaitsForClearance()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(clearance: 15));
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 10_000, Stats(loss: 0), nearestCar: 5), Is.Empty);
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.IsWaitingForClearance, Is.True);
+
+        Assert.That(Eval(policy, Start + 10_000, Stats(loss: 0), nearestCar: 14.9f), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 10_100, Stats(loss: 0), nearestCar: 15), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+        Assert.That(policy.IsWaitingForClearance, Is.False);
+    }
+
+    [Test]
+    public void PacketLossWhileWaitingForClearanceNeedsStableTimeAgain()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(clearance: 15));
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+        EvalRange(policy, Start + 1_100, Start + 6_000, Stats(loss: 0), nearestCar: 5);
+        Assert.That(policy.IsWaitingForClearance, Is.True);
+
+        Eval(policy, Start + 6_000, Stats(loss: 15), nearestCar: 5);
+        Assert.That(policy.IsWaitingForClearance, Is.False);
+
+        Assert.That(EvalRange(policy, Start + 6_100, Start + 9_100, Stats(loss: 0)), Is.Empty);
+        Assert.That(Eval(policy, Start + 9_100, Stats(loss: 0)), Is.EqualTo(ConnectionGhostTransition.GhostEnded));
+    }
+
+    [Test]
+    public void PacketLossGhostsCountTowardsKick()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxEvents: 2));
+        long t = Start;
+        var transitions = new List<ConnectionGhostTransition>();
+        for (int i = 0; i < 3; i++)
+        {
+            transitions.AddRange(EvalRange(policy, t, t + 1_100, Stats(loss: 30)));
+            transitions.AddRange(EvalRange(policy, t + 1_100, t + 4_300, Stats(loss: 0)));
+            t += 4_300;
+        }
+
+        Assert.That(transitions, Is.EqualTo(new[]
+        {
+            ConnectionGhostTransition.GhostStarted, ConnectionGhostTransition.GhostEnded,
+            ConnectionGhostTransition.GhostStarted, ConnectionGhostTransition.GhostEnded,
+            ConnectionGhostTransition.Kick
+        }));
+        Assert.That(policy.IsKicked, Is.True);
+        Assert.That(policy.EventCount, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void MixedCausesCountTowardsKick()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig(maxEvents: 2));
+
+        // Timeout
+        policy.Evaluate(Start, Start, 50, NoCar, Stats());
+        Assert.That(policy.Evaluate(Start + 1_000, Start, 50, NoCar, Stats()), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        EvalRange(policy, Start + 1_100, Start + 4_200, Stats());
+        Assert.That(policy.IsGhost, Is.False);
+
+        // Low update rate
+        Assert.That(EvalRange(policy, Start + 5_000, Start + 6_100, Stats(rate: 10)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted }));
+        EvalRange(policy, Start + 6_100, Start + 9_200, Stats());
+        Assert.That(policy.IsGhost, Is.False);
+
+        // Packet loss
+        Assert.That(EvalRange(policy, Start + 10_000, Start + 11_100, Stats(loss: 50)), Is.EqualTo(new[] { ConnectionGhostTransition.Kick }));
+        Assert.That(policy.EventCount, Is.EqualTo(3));
+        Assert.That(policy.IsKicked, Is.True);
+    }
+
+    [Test]
+    public void PacketLossAfterRecoveryIsNewEventAfterFullGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 4_200, Stats(loss: 0)), Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+
+        Assert.That(EvalRange(policy, Start + 5_000, Start + 6_000, Stats(loss: 30)), Is.Empty);
+        Assert.That(Eval(policy, Start + 6_000, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.EventCount, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void ResetClearsPacketLossGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        Eval(policy, Start, Stats(loss: 30));
+        Eval(policy, Start + 900, Stats(loss: 30));
+
+        policy.Reset();
+
+        Assert.That(Eval(policy, Start + 1_000, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_999, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 2_000, Stats(loss: 30)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+    }
+
+    [Test]
+    public void ResetClearsLowRateGrace()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        Eval(policy, Start, Stats(rate: 10));
+        Eval(policy, Start + 900, Stats(rate: 10));
+
+        policy.Reset();
+
+        Assert.That(Eval(policy, Start + 1_000, Stats(rate: 10)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 1_999, Stats(rate: 10)), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(Eval(policy, Start + 2_000, Stats(rate: 10)), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+    }
+
+    [Test]
+    public void ResetDuringPacketLossGhostClearsCause()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 30));
+        Assert.That(policy.IsGhost, Is.True);
+
+        policy.Reset();
+
+        Assert.That(policy.IsGhost, Is.False);
+        Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.None));
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 10_000, Stats()), Is.Empty);
+    }
+
+    [Test]
+    public void FourArgumentOverloadIgnoresLossStats()
+    {
+        // The 4 argument overload behaves as with invalid stats: a running loss grace is cleared
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        Eval(policy, Start, Stats(loss: 90, rate: 10));
+
+        for (long now = Start + 100; now <= Start + 5_000; now += 100)
+            Assert.That(policy.Evaluate(now, now - 25, 50, NoCar), Is.EqualTo(ConnectionGhostTransition.None));
+        Assert.That(policy.IsGhost, Is.False);
+    }
+
+    [Test]
+    public void FourArgumentOverloadRecoversPacketLossGhostWithoutLossConstraint()
+    {
+        var policy = new ConnectionGhostPolicy(LossConfig());
+        EvalRange(policy, Start, Start + 1_100, Stats(loss: 90));
+        Assert.That(policy.IsGhost, Is.True);
+
+        var transitions = new List<ConnectionGhostTransition>();
+        for (long now = Start + 1_100; now <= Start + 4_100; now += 100)
+        {
+            var transition = policy.Evaluate(now, now - 25, 50, NoCar);
+            if (transition != ConnectionGhostTransition.None)
+                transitions.Add(transition);
+        }
+
+        Assert.That(transitions, Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+    }
+
+    [TestCase(1)]
+    [TestCase(42)]
+    [TestCase(1234)]
+    public void FourArgumentOverloadMatchesInvalidStats(int seed)
+    {
+        // Random connection: dropouts, ping spikes and nearby cars, evaluated by both overloads side by side
+        var random = new Random(seed);
+        var config = LossConfig(maxEvents: 4);
+        var withoutStats = new ConnectionGhostPolicy(config);
+        var withInvalidStats = new ConnectionGhostPolicy(config);
+        var withDefaultStats = new ConnectionGhostPolicy(config);
+
+        long now = Start;
+        long lastUpdate = Start;
+        int ping = 50;
+        float nearestCar = 100;
+        for (int i = 0; i < 5_000; i++)
+        {
+            now += 100;
+            if (random.NextDouble() < 0.9) lastUpdate = now - random.Next(0, 60);
+            if (random.NextDouble() < 0.05) ping = random.NextDouble() < 0.5 ? 50 : random.Next(300, 800);
+            if (random.NextDouble() < 0.05) nearestCar = random.NextDouble() < 0.5 ? 100 : random.Next(0, 30);
+            if (random.NextDouble() < 0.002) lastUpdate = now + random.Next(-3_000, -1_000);
+
+            var expected = withoutStats.Evaluate(now, lastUpdate, ping, nearestCar);
+            Assert.That(withInvalidStats.Evaluate(now, lastUpdate, ping, nearestCar, InvalidStats(random.Next(0, 101), random.Next(0, 101))), Is.EqualTo(expected), $"step {i}");
+            Assert.That(withDefaultStats.Evaluate(now, lastUpdate, ping, nearestCar, default), Is.EqualTo(expected), $"step {i}");
+            Assert.That(withInvalidStats.IsGhost, Is.EqualTo(withoutStats.IsGhost));
+            Assert.That(withInvalidStats.Cause, Is.EqualTo(withoutStats.Cause));
+            Assert.That(withInvalidStats.IsWaitingForClearance, Is.EqualTo(withoutStats.IsWaitingForClearance));
+            Assert.That(withInvalidStats.EventCount, Is.EqualTo(withoutStats.EventCount));
+        }
+
+        Assert.That(withoutStats.EventCount, Is.GreaterThan(0), "the random connection should have produced ghost phases");
+    }
+
+    [Test]
+    public void FourArgumentOverloadNeverReportsNewCauses()
+    {
+        var sim = new Simulation(LossConfig());
+        for (int i = 0; i < 10; i++)
+        {
+            sim.Dropout(1_500);
+            sim.Drive(3_200);
+            Assert.That(sim.Policy.Cause, Is.Not.EqualTo(ConnectionGhostCause.PacketLoss).And.Not.EqualTo(ConnectionGhostCause.LowUpdateRate));
+        }
+    }
+
     private static ConnectionGhostingConfiguration Config(int maxPing = 350, int highPingGrace = 3_000, int maxEvents = 5) => new()
     {
         Enabled = true,

@@ -164,4 +164,129 @@ public class NetworkConfigurationValidatorTests
 
         Assert.That(errors, Is.Empty);
     }
+
+    private static List<string> ValidateGhosting(ConnectionGhostingConfiguration ghosting)
+        => ValidateNetwork(new NetworkConfiguration { ConnectionGhosting = ghosting });
+
+    [Test]
+    public void DefaultConnectionGhostingIsValid()
+    {
+        var ghosting = new ConnectionGhostingConfiguration();
+
+        Assert.That(ghosting.MaxPacketLossPercent, Is.EqualTo(20f));
+        Assert.That(ghosting.MinUpdateRatePercent, Is.EqualTo(50f));
+        Assert.That(ghosting.PacketLossWindowMs, Is.EqualTo(2_000));
+        Assert.That(ghosting.PacketLossGraceMs, Is.EqualTo(2_000));
+        Assert.That(ValidateGhosting(ghosting), Is.Empty);
+    }
+
+    [TestCase(0f)]
+    [TestCase(0.5f)]
+    [TestCase(20f)]
+    [TestCase(100f)]
+    public void MaxPacketLossPercentInRangeIsAccepted(float percent)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { MaxPacketLossPercent = percent }), Is.Empty);
+    }
+
+    [TestCase(-0.1f)]
+    [TestCase(-20f)]
+    [TestCase(100.1f)]
+    [TestCase(1000f)]
+    public void MaxPacketLossPercentOutOfRangeIsRejected(float percent)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { MaxPacketLossPercent = percent }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.MaxPacketLossPercent)));
+    }
+
+    [TestCase(0f)]
+    [TestCase(50f)]
+    [TestCase(99.9f)]
+    [TestCase(100f)]
+    public void MinUpdateRatePercentInRangeIsAccepted(float percent)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { MinUpdateRatePercent = percent }), Is.Empty);
+    }
+
+    [TestCase(-0.1f)]
+    [TestCase(-50f)]
+    [TestCase(100.1f)]
+    [TestCase(150f)]
+    public void MinUpdateRatePercentOutOfRangeIsRejected(float percent)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { MinUpdateRatePercent = percent }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.MinUpdateRatePercent)));
+    }
+
+    [TestCase(500)]
+    [TestCase(2_000)]
+    [TestCase(10_000)]
+    public void PacketLossWindowInRangeIsAccepted(int ms)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossWindowMs = ms, PacketLossGraceMs = ms }), Is.Empty);
+    }
+
+    [TestCase(0)]
+    [TestCase(-1)]
+    [TestCase(499)]
+    [TestCase(10_001)]
+    [TestCase(int.MaxValue)]
+    public void PacketLossWindowOutOfRangeIsRejected(int ms)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossWindowMs = ms }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossWindowMs)));
+    }
+
+    [TestCase(2_000)]
+    [TestCase(60_000)]
+    public void PacketLossGraceOfAtLeastTheWindowIsAccepted(int ms)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossGraceMs = ms }), Is.Empty);
+    }
+
+    [TestCase(0)]
+    [TestCase(1_000)]
+    [TestCase(1_999)]
+    public void PacketLossGraceShorterThanTheWindowIsRejected(int ms)
+    {
+        // A single short dropout would make a ghost
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossGraceMs = ms }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossGraceMs)));
+    }
+
+    [TestCase(500, 500)]
+    [TestCase(5_000, 5_000)]
+    [TestCase(1_000, 3_000)]
+    public void PacketLossGraceIsCheckedAgainstTheConfiguredWindow(int windowMs, int graceMs)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossWindowMs = windowMs, PacketLossGraceMs = graceMs }),
+            Is.Empty);
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossWindowMs = windowMs, PacketLossGraceMs = windowMs - 1 }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossGraceMs)));
+    }
+
+    [TestCase(-1)]
+    [TestCase(int.MinValue)]
+    public void NegativePacketLossGraceIsRejected(int ms)
+    {
+        Assert.That(ValidateGhosting(new ConnectionGhostingConfiguration { PacketLossGraceMs = ms }),
+            Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossGraceMs)));
+    }
+
+    [Test]
+    public void AllInvalidPacketLossOptionsAreReportedTogether()
+    {
+        var errors = ValidateGhosting(new ConnectionGhostingConfiguration
+        {
+            MaxPacketLossPercent = 101,
+            MinUpdateRatePercent = -1,
+            PacketLossWindowMs = 100,
+            PacketLossGraceMs = -5
+        });
+
+        Assert.That(errors, Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.MaxPacketLossPercent)));
+        Assert.That(errors, Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.MinUpdateRatePercent)));
+        Assert.That(errors, Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossWindowMs)));
+        Assert.That(errors, Has.Some.EndsWith(nameof(ConnectionGhostingConfiguration.PacketLossGraceMs)));
+    }
 }

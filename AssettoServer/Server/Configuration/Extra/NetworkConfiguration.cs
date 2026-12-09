@@ -53,6 +53,18 @@ public class ConnectionGhostingConfiguration
     [YamlMember(Description = "How long the ping has to stay above MaxPingMs before the player becomes a ghost, in milliseconds")]
     public int HighPingGraceMs { get; init; } = 3000;
 
+    [YamlMember(Description = "A player becomes a ghost when more than this share of the position updates was lost (gaps in the sequence ids) in the last PacketLossWindowMs, for PacketLossGraceMs, in percent. Ping does not show packet loss. 0 = disable")]
+    public float MaxPacketLossPercent { get; init; } = 20;
+
+    [YamlMember(Description = "A player becomes a ghost when fewer position updates than this share of CLIENT_SEND_INTERVAL_HZ arrived in the last PacketLossWindowMs, for PacketLossGraceMs, in percent. 0 = disable")]
+    public float MinUpdateRatePercent { get; init; } = 50;
+
+    [YamlMember(Description = "Window over which packet loss and update rate are measured, in milliseconds")]
+    public int PacketLossWindowMs { get; init; } = 2000;
+
+    [YamlMember(Description = "How long the packet loss has to stay above MaxPacketLossPercent, or the update rate below MinUpdateRatePercent, before the player becomes a ghost, in milliseconds. Must be at least PacketLossWindowMs, so a single short dropout (whose lost updates stay in the window for less than PacketLossWindowMs) never makes a ghost, only repeated or lasting loss does")]
+    public int PacketLossGraceMs { get; init; } = 2000;
+
     [YamlMember(Description = "How long the connection has to be stable again before collisions are switched back on, in milliseconds")]
     public int RecoveryStableMs { get; init; } = 3000;
 

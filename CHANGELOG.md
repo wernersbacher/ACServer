@@ -3,6 +3,15 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- Connection ghosting also catches bursty packet loss that never reaches the 1 s update timeout and that the ping does
+  not show: a player becomes a ghost (causes `PacketLoss` and `LowUpdateRate`) when more than `MaxPacketLossPercent`
+  (20) of the position updates were lost (gaps in the sequence ids), or fewer than `MinUpdateRatePercent` (50) of
+  `CLIENT_SEND_INTERVAL_HZ` arrived, in the last `PacketLossWindowMs` (2000), for `PacketLossGraceMs` (2000, at least the
+  window, so a single dropout below 1 s never makes a ghost, only repeated or lasting loss does). 0 disables either check. Collisions only come back once the loss is at most half the limit and the rate at least
+  halfway between the limit and 100 %
+
 ## v1.2.0 (2026-12-09)
 
 - Fix: connection ghosting (v1.1.0) never ran, its evaluation was skipped from the start by an overflow; it now works as

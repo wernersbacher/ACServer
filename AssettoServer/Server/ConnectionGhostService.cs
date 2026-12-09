@@ -215,12 +215,13 @@ public class ConnectionGhostService : IHostedService
             _lastPosition[i] = car.Status.Position;
         }
 
-        var transition = policy.Evaluate(now, car.LastPositionUpdateTime, car.Ping, NearestOtherCarDistance(i));
+        var lossStats = car.GetPositionUpdateLossStats(now);
+        var transition = policy.Evaluate(now, car.LastPositionUpdateTime, car.Ping, NearestOtherCarDistance(i), lossStats);
         switch (transition)
         {
             case ConnectionGhostTransition.GhostStarted:
             case ConnectionGhostTransition.Kick:
-                StartGhost(i, client, now, transition == ConnectionGhostTransition.Kick);
+                StartGhost(i, client, now, transition == ConnectionGhostTransition.Kick, lossStats);
                 break;
             case ConnectionGhostTransition.GhostEnded:
                 EndGhost(i, client, now);
@@ -228,7 +229,7 @@ public class ConnectionGhostService : IHostedService
         }
     }
 
-    private void StartGhost(int i, ACTcpClient client, long now, bool kick)
+    private void StartGhost(int i, ACTcpClient client, long now, bool kick, PositionUpdateLossStats lossStats)
     {
         var car = _cars[i];
         var policy = _policies[i];
@@ -240,8 +241,9 @@ public class ConnectionGhostService : IHostedService
 
         car.SetCollisionsDisabled(CollisionDisableReason.ConnectionGhost, true);
 
-        car.Logger.Information("{ClientName} ({SessionId}) is a ghost because of {Cause} at {Time}, position {Position}, normalized position {NormalizedPosition:F4}, ping {Ping} ms, ghost event {EventCount}/{MaxEvents} this session",
-            client.Name, car.SessionId, policy.Cause, now, car.Status.Position, car.Status.NormalizedPosition, car.Ping, policy.EventCount, MaxEventsText);
+        car.Logger.Information("{ClientName} ({SessionId}) is a ghost because of {Cause} at {Time}, position {Position}, normalized position {NormalizedPosition:F4}, ping {Ping} ms, packet loss {LossPercent:F0} %, update rate {UpdateRatePercent:F0} %{LossStatsNote}, ghost event {EventCount}/{MaxEvents} this session",
+            client.Name, car.SessionId, policy.Cause, now, car.Status.Position, car.Status.NormalizedPosition, car.Ping,
+            lossStats.LossPercent, lossStats.UpdateRatePercent, lossStats.IsValid ? "" : " (window not filled yet)", policy.EventCount, MaxEventsText);
 
         var args = CreateArgs(i, client, now, 0);
         GhostStarted?.Invoke(this, args);
