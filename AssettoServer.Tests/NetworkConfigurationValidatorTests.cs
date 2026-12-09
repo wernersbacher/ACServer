@@ -22,6 +22,22 @@ public class NetworkConfigurationValidatorTests
     private static List<string> ValidateNetwork(NetworkConfiguration network) => ValidateExtra(new ACExtraConfiguration { Network = network });
 
     [Test]
+    public void ValidationWorksWithTheServersDisplayNameResolver()
+    {
+        // The server installs its own resolver at startup; it must cope with rules on the whole object (no member)
+        var previous = FluentValidation.ValidatorOptions.Global.DisplayNameResolver;
+        FluentValidation.ValidatorOptions.Global.DisplayNameResolver = Program.ResolveDisplayName;
+        try
+        {
+            Assert.That(ValidateExtra(new ACExtraConfiguration()), Is.Empty);
+        }
+        finally
+        {
+            FluentValidation.ValidatorOptions.Global.DisplayNameResolver = previous;
+        }
+    }
+
+    [Test]
     public void DefaultConfigurationIsValid()
     {
         Assert.That(ValidateExtra(new ACExtraConfiguration()), Is.Empty);

@@ -4,6 +4,8 @@ using System.CommandLine;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -274,17 +276,22 @@ public static class Program
 
     private static void SetupFluentValidation()
     {
-        ValidatorOptions.Global.DisplayNameResolver = (_, member, _) =>
+        ValidatorOptions.Global.DisplayNameResolver = ResolveDisplayName;
+    }
+
+    // member is null for rules on the whole object, e.g. RuleFor(cfg => cfg): FluentValidation then falls back to the property name
+    internal static string? ResolveDisplayName(Type type, MemberInfo? member, LambdaExpression? expression)
+    {
+        if (member == null) return null;
+
+        foreach (var attr in member.GetCustomAttributes(true))
         {
-            foreach (var attr in member!.GetCustomAttributes(true))
+            if (attr is IniFieldAttribute iniAttr)
             {
-                if (attr is IniFieldAttribute iniAttr)
-                {
-                    return iniAttr.Key;
-                }
+                return iniAttr.Key;
             }
-            return member.Name;
-        };
+        }
+        return member.Name;
     }
 
     private static void SetupMetrics()

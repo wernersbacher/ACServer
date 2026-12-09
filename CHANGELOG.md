@@ -3,6 +3,11 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- Fix: v1.3.0 did not start (`NullReferenceException` in `SetupFluentValidation` while validating the configuration):
+  the display name resolver now copes with validation rules on the whole configuration object
+
 ## v1.3.0 (2026-12-09)
 
 - Connection ghosting also catches bursty packet loss that never reaches the 1 s update timeout and that the ping does
