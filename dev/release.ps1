@@ -7,17 +7,20 @@
 
     1. checks: on master, no uncommitted changes to tracked files, not behind origin/master, Docker running, gh token
        of wernersbacher with the package scopes (not in -DryRun)
-    2. version: the newest v* tag bumped by -Bump (the first release is v1.0.0), or -Version. Only tags vX.Y.Z of
+    2. tests: dotnet test of AssettoServer.Tests (Release), also in -DryRun, including the startup smoke test
+       (ServerStartupSmokeTests); a failing test stops the release before anything is committed, tagged or built.
+       The tests run on the working tree, with -DryRun including its uncommitted changes
+    3. version: the newest v* tag bumped by -Bump (the first release is v1.0.0), or -Version. Only tags vX.Y.Z of
        this repository count; keep upstream's tags out of the clone (git config remote.upstream.tagOpt --no-tags)
-    3. CHANGELOG.md: the "## Unreleased" section becomes "## vX.Y.Z (date)" and is committed ("Release vX.Y.Z")
-    4. annotated tag vX.Y.Z
-    5. builds docker/acpitwall/Dockerfile from a clean checkout of the tag (git worktree), so uncommitted changes never
+    4. CHANGELOG.md: the "## Unreleased" section becomes "## vX.Y.Z (date)" and is committed ("Release vX.Y.Z")
+    5. annotated tag vX.Y.Z
+    6. builds docker/acpitwall/Dockerfile from a clean checkout of the tag (git worktree), so uncommitted changes never
        end up in it; the version goes to MinVer explicitly (VERSION), the commit into the OCI labels (REVISION), the
        Steward bridge protocol is read from StewardAdjudicationBridge.cs (PROTOCOL);
        tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z and :latest
-    6. pushes the image, then master and the tag atomically to origin
-    7. deletes old release images in the registry, keeping the newest -Keep
-    8. with -Pin: writes vX.Y.Z into <consumer checkout>/<version pin file> (not committed)
+    7. pushes the image, then master and the tag atomically to origin
+    8. deletes old release images in the registry, keeping the newest -Keep
+    9. with -Pin: writes vX.Y.Z into <consumer checkout>/<version pin file> (not committed)
 
 
     The gh token needs the scopes write:packages and delete:packages, once (gh auth refresh only works on the active
@@ -39,8 +42,8 @@
     version (commit it there yourself).
 
 .PARAMETER DryRun
-    Only show the version and build the image from HEAD locally (tagged :vX.Y.Z and :latest); no commit, tag, push or
-    pin. Tracked files may have uncommitted changes, they are not part of the image.
+    Only run the tests, show the version and build the image from HEAD locally (tagged :vX.Y.Z and :latest); no
+    commit, tag, push or pin. Tracked files may have uncommitted changes: the tests see them, the image does not.
 
 .EXAMPLE
     ./dev/release.ps1 -DryRun                                     # local build of the next version
@@ -137,6 +140,11 @@ $bridgeSource = [IO.File]::ReadAllText((Join-Path $root 'AssettoServer/Server/St
 $protocolMatch = [regex]::Match($bridgeSource, 'const string Protocol = "(\d+)"')
 if (-not $protocolMatch.Success) { throw 'Cannot find the Steward bridge protocol in StewardAdjudicationBridge.cs.' }
 $protocol = $protocolMatch.Groups[1].Value
+
+# --- tests -------------------------------------------------------------------------------------------------------
+# before anything is committed, tagged or built; on the working tree, not the clean checkout the image is built from
+Step 'Tests'
+Invoke-Native dotnet test (Join-Path $root 'AssettoServer.Tests/AssettoServer.Tests.csproj') --configuration Release --nologo --verbosity quiet
 
 # --- version -----------------------------------------------------------------------------------------------------
 if ($Version) {
