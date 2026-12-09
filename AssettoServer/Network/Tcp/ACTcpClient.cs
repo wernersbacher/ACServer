@@ -659,15 +659,30 @@ public class ACTcpClient : IClient
                              || modelChecksums.Count == 0
                              || modelChecksums.Any(c => CarChecksum.AsSpan().SequenceEqual(c.Value));
 
+            if (!passedChecksum)
+            {
+                Logger.Information("{ClientName} failed checksum for the car data of {CarModel}: client {ClientMd5}, server {ServerMd5}",
+                    Name, EntryCar.Model, Convert.ToHexStringLower(CarChecksum),
+                    string.Join(", ", modelChecksums!.Select(c => $"{Convert.ToHexStringLower(c.Value)} ({c.Key})")));
+            }
+
+            // Every mismatch is logged, not only the first, with both hashes and the file the server read
             for (int i = 0; i < allChecksums.Count; i++)
             {
-                if (!allChecksums[i].Value.AsSpan().SequenceEqual(packet.Checksum.AsSpan(i * MD5.HashSizeInBytes, MD5.HashSizeInBytes)))
+                var clientChecksum = packet.Checksum.AsSpan(i * MD5.HashSizeInBytes, MD5.HashSizeInBytes);
+                if (!allChecksums[i].Value.AsSpan().SequenceEqual(clientChecksum))
                 {
-                    Logger.Information("{ClientName} failed checksum for file {ChecksumFile}", Name, allChecksums[i].Key);
+                    Logger.Information("{ClientName} failed checksum for file {ChecksumFile}: client {ClientMd5}, server {ServerMd5} (read from {ServerPath})",
+                        Name, allChecksums[i].Key, Convert.ToHexStringLower(clientChecksum), Convert.ToHexStringLower(allChecksums[i].Value),
+                        _checksumManager.ChecksumSources.GetValueOrDefault(allChecksums[i].Key, "?"));
                     passedChecksum = false;
-                    break;
                 }
             }
+        }
+        else
+        {
+            Logger.Information("{ClientName} failed checksum: sent {ReceivedBytes} bytes of checksums, expected {ExpectedBytes} ({FileCount} files + car data)",
+                Name, packet.Checksum.Length, checksumsLength, allChecksums.Count);
         }
 
         ChecksumStatus = passedChecksum ? ChecksumStatus.Succeeded : ChecksumStatus.Failed;

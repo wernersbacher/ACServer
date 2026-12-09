@@ -18,6 +18,10 @@ public class ChecksumManager : HostedLifecycleService
     public IReadOnlyDictionary<string, Dictionary<string, byte[]>> CarChecksums { get; private set; } = null!;
     public IReadOnlyDictionary<string, byte[]> AdditionalCarChecksums { get; private set; } = null!;
 
+    /// <summary>Absolute path on disk of every checksummed file, keyed like the checksum dictionaries (for diagnostics).</summary>
+    public IReadOnlyDictionary<string, string> ChecksumSources => _checksumSources;
+
+    private readonly Dictionary<string, string> _checksumSources = new();
     private readonly ACServerConfiguration _configuration;
 
     public ChecksumManager(ACServerConfiguration configuration)
@@ -27,6 +31,8 @@ public class ChecksumManager : HostedLifecycleService
     
     public override Task StartingAsync(CancellationToken cancellationToken)
     {
+        _checksumSources.Clear();
+        LogChecksumBase(_configuration.Server.Track);
         CalculateTrackChecksums(_configuration.Server.Track, _configuration.Server.TrackConfig);
         Log.Information("Initialized {Count} track checksums", TrackChecksums.Count);
 
@@ -75,6 +81,9 @@ public class ChecksumManager : HostedLifecycleService
         {
             realTrackPath = $"content/tracks/{_configuration.CSPTrackOptions.Track}";
         }
+
+        Log.Information("Track checksums: track {Track}, layout {TrackConfig}, files read from {RealTrackPath} (as {VirtualTrackPath}), CSP surface fix {SurfaceFix}",
+            track, string.IsNullOrEmpty(trackConfig) ? "(none)" : trackConfig, Path.GetFullPath(realTrackPath), virtualTrackPath, surfaceFix);
 
         if (string.IsNullOrEmpty(trackConfig))
         {
@@ -160,19 +169,65 @@ public class ChecksumManager : HostedLifecycleService
         return false;
     }
 
-    private static void AddChecksumVirtualPath(Dictionary<string, byte[]> dict, string path, string virtualPath, string file, bool surfaceFix = false) 
-        => AddChecksum(dict, $"{path}/{file}", $"{virtualPath}/{file}", surfaceFix); 
+    private void AddChecksumVirtualPath(Dictionary<string, byte[]> dict, string path, string virtualPath, string file, bool surfaceFix = false)
+        => AddChecksum(dict, $"{path}/{file}", $"{virtualPath}/{file}", surfaceFix);
 
-    private static void AddChecksum(Dictionary<string, byte[]> dict, string filePath, string? name = null, bool surfaceFix = false)
+    private void AddChecksum(Dictionary<string, byte[]> dict, string filePath, string? name = null, bool surfaceFix = false)
     {
+        var key = name ?? filePath;
+        var fullPath = Path.GetFullPath(filePath);
         if (TryCreateChecksum(filePath, out byte[]? checksum, surfaceFix))
         {
-            dict.Add(name ?? filePath, checksum);
-            Log.Debug("Added checksum for {Path}", name ?? filePath);
+            dict.Add(key, checksum);
+            _checksumSources[key] = fullPath;
+            Log.Information("Checksum {Path} = {Md5} ({Size} bytes, read from {FullPath}{SurfaceFix})",
+                key, Convert.ToHexStringLower(checksum), new FileInfo(filePath).Length, DescribePath(fullPath),
+                surfaceFix ? ", CSP surface fix applied" : "");
+        }
+        else
+        {
+            Log.Information("Checksum {Path} skipped: {FullPath} does not exist", key, fullPath);
         }
     }
-    
-    private static void ChecksumDirectory(Dictionary<string, byte[]> dict, string path, string? virtualPath = null)
+
+    /// <summary>Logs where the relative content paths resolve to: the working directory and the content folders, following symbolic links.</summary>
+    private static void LogChecksumBase(string track)
+    {
+        Log.Information("Checksums are calculated relative to the working directory {WorkingDirectory}", Environment.CurrentDirectory);
+        foreach (var dir in new[] { "content", "content/tracks", $"content/tracks/{track}", "system/data" })
+        {
+            var fullPath = Path.GetFullPath(dir);
+            if (Directory.Exists(dir))
+                Log.Information("Checksum folder {Folder} -> {FullPath}", dir, DescribePath(fullPath));
+            else
+                Log.Information("Checksum folder {Folder} -> {FullPath} does not exist", dir, fullPath);
+        }
+    }
+
+    /// <summary>The path, followed by its real location if the path or one of its parent folders is a symbolic link.</summary>
+    internal static string DescribePath(string fullPath)
+    {
+        try
+        {
+            var resolved = ResolveRealPath(fullPath);
+            return string.Equals(resolved, fullPath, StringComparison.Ordinal) ? fullPath : $"{fullPath} => {resolved}";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"{fullPath} (link target unreadable: {e.Message})";
+        }
+    }
+
+    private static string ResolveRealPath(string fullPath)
+    {
+        var parent = Path.GetDirectoryName(fullPath);
+        var current = parent == null ? fullPath : Path.Join(ResolveRealPath(parent), Path.GetFileName(fullPath));
+
+        FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+        return info.LinkTarget != null ? info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? current : current;
+    }
+
+    private void ChecksumDirectory(Dictionary<string, byte[]> dict, string path, string? virtualPath = null)
     {
         if (!Directory.Exists(path))
             return;
