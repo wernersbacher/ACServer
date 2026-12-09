@@ -35,11 +35,19 @@ public class SessionManager : BackgroundLifecycleService
     private string? _resultFilename;
     private bool _resultAnnounced;
     private volatile bool _udpPluginReady;
+    private readonly SoloSessionPolicy _soloSessions;
 
     public int CurrentSessionIndex => CurrentSession?.Configuration.Id ?? -1;
     public bool IsLastRaceInverted => CurrentSession?.IsReversedGridRace == true;
     public bool MustInvertGrid => IsLastRaceInverted;
     public SessionState CurrentSession => _currentSession;
+    /// <summary>Whether solo sessions are configured and supported (<c>SoloSessions</c> in the extra configuration).</summary>
+    internal bool SoloSessionsEnabled => _soloSessions.IsEnabled;
+    /// <summary>
+    /// Whether every driver drives alone in the current session: other players' cars are invisible and collisions are off
+    /// (<c>SoloSessions</c> in the extra configuration).
+    /// </summary>
+    public bool IsSoloSession => CurrentSession is { } session && _soloSessions.IsSolo(session.Configuration.Type);
 
     public long ServerTimeMilliseconds => _timeSource.ElapsedMilliseconds;
     private bool IsClientLoading => _entryCarManager.EntryCars.Any(c => c.Client is { HasSentFirstUpdate: false });
@@ -92,6 +100,10 @@ public class SessionManager : BackgroundLifecycleService
         _weatherManager = weatherManager;
         _applicationLifetime = applicationLifetime;
         _stewardBridge = stewardBridge;
+        _soloSessions = SoloSessionPolicy.Create(configuration.Extra.SoloSessions,
+            configuration.CSPTrackOptions.MinimumCSPVersion, configuration.Extra.EnableClientMessages, out var soloWarning);
+        if (soloWarning != null)
+            Log.Warning(soloWarning);
 
         _entryCarManager.ClientConnected += OnClientConnected;
     }

@@ -16,7 +16,9 @@ public enum CollisionDisableReason
     /// <summary>Set while the player's connection is too bad to race safely against.</summary>
     ConnectionGhost = 1 << 2,
     /// <summary>Set by ACPitwall through the bridge command channel (collisions command, disqualification); cleared when the driver leaves.</summary>
-    Steward = 1 << 3
+    Steward = 1 << 3,
+    /// <summary>Set on every car while a solo session runs (<c>SoloSessions</c> in the extra configuration); cleared when a session of another type starts.</summary>
+    SoloSession = 1 << 4
 }
 
 /// <summary>

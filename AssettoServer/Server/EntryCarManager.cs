@@ -161,6 +161,27 @@ public class EntryCarManager : HostedLifecycleService
         }
     }
 
+    /// <summary>
+    /// Tells every client that finished loading how to show <paramref name="target"/> (<see cref="SoloSessionPolicy.Visibility"/>):
+    /// per client, because a player always sees their own car.
+    /// </summary>
+    /// <param name="aiDriven">Whether the AI drives <paramref name="target"/>, so that HideAiCars decides</param>
+    internal void SendCarVisibility(EntryCar target, bool aiDriven, bool soloSession)
+    {
+        foreach (var viewer in EntryCars)
+        {
+            if (viewer.Client is { HasSentFirstUpdate: true } client)
+            {
+                client.SendPacket(new CSPCarVisibilityUpdate
+                {
+                    SessionId = target.SessionId,
+                    Visible = SoloSessionPolicy.Visibility(viewer == target, aiDriven,
+                        _configuration.Extra.AiParams.HideAiCars, soloSession)
+                });
+            }
+        }
+    }
+
     public void BroadcastChat(string message, byte senderId = 255) => BroadcastPacket(new ChatMessage { SessionId = senderId, Message = message });
         
     public void BroadcastPacketUdp<TPacket>(in TPacket packet, ACTcpClient? sender = null, float? range = null, bool skipSender = true) where TPacket : IOutgoingNetworkPacket

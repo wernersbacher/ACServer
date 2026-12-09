@@ -15,6 +15,10 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 - New server event `incident` for ACPitwall's Steward: a clip of the movement of the cars involved in a collision, from
   5 s before to 2 s after it (pile-ups and the reports of both clients merge into one incident), from a fixed-size ring
   buffer of the last 5 s of position updates per car that only records while ACPitwall asks for incidents
+- New option `SoloSessions` (empty by default, e.g. `[Qualifying]`): in sessions of these types every driver drives
+  alone, the other players' cars are hidden (CSP car visibility) and collisions are off, also for players joining
+  mid-session; a session of another type restores both. Needs a minimum CSP version of 0.2.8 and
+  `EnableClientMessages`, see [docs/solo-sessions.md](docs/solo-sessions.md)
 
 ## v1.1.0 (2026-12-08)
 

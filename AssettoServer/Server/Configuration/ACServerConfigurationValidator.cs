@@ -26,6 +26,10 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
             extra.RuleFor(x => x.Mode).IsInEnum();
             extra.RuleFor(x => x.NetworkBubbleDistance).GreaterThanOrEqualTo(0);
             extra.RuleFor(x => x.OutsideNetworkBubbleRefreshRateHz).GreaterThan(0);
+            extra.RuleFor(x => x.SoloSessions).NotNull();
+            extra.RuleForEach(x => x.SoloSessions)
+                .Must(t => t is SessionType.Practice or SessionType.Qualifying or SessionType.Race)
+                .WithMessage("SoloSessions can only contain Practice, Qualifying or Race");
             extra.RuleFor(x => x.Network).NotNull().ChildRules(network =>
             {
                 network.RuleFor(n => n.ServerTickRateHz).InclusiveBetween(1, 120).When(n => n.ServerTickRateHz.HasValue);

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
+using AssettoServer.Shared.Model;
 using AssettoServer.Utils;
 using JetBrains.Annotations;
 using YamlDotNet.Core;
@@ -36,6 +37,8 @@ public class ACExtraConfiguration
     public bool EnableGlobalDrs { get; set; } = true;
     [YamlMember(Description = "Enable unlimited usage of Push-to-Pass. Recommended to disable for Qualification and Race sessions")]
     public bool EnableUnlimitedP2P { get; set; } = true;
+    [YamlMember(Description = "Session types in which every driver drives alone, e.g. [Qualifying] or [Practice, Qualifying]. Possible values: Practice, Qualifying, Race. While such a session runs, the cars of the other players are hidden for every player (CSP car visibility, like HideAiCars) and collisions between cars are off; both are restored when a session of another type starts. Players joining mid-session get the same state. Empty = off. Requires a minimum CSP version of 0.2.8 (3424) and EnableClientMessages, otherwise this is ignored with a warning")]
+    public List<SessionType> SoloSessions { get; init; } = [];
     [YamlMember(Description = "What the server is tuned for: Race or Freeroam. Race sends every car at the full update rate (no network bubble); Freeroam uses the network bubble below to save bandwidth with many players")]
     public ServerMode Mode { get; init; } = ServerMode.Race;
     [YamlMember(Description = "Netcode settings: update rate, clock sync, packet ordering and ghosting of players with a bad connection")]

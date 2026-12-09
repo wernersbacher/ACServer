@@ -308,14 +308,7 @@ public partial class EntryCar
                     SessionId = SessionId,
                     Name = AiName
                 });
-                if (_configuration.Extra.AiParams.HideAiCars)
-                {
-                    _entryCarManager.BroadcastPacket(new CSPCarVisibilityUpdate
-                    {
-                        SessionId = SessionId,
-                        Visible = CSPCarVisibility.Invisible
-                    });
-                }
+                SendVisibilityAfterAiControlChange();
             }
             else
             {
@@ -325,19 +318,28 @@ public partial class EntryCar
                     _entryCarManager.BroadcastPacket(new CarDisconnected { SessionId = SessionId });
                 }
 
-                if (_configuration.Extra.AiParams.HideAiCars)
-                {
-                    _entryCarManager.BroadcastPacket(new CSPCarVisibilityUpdate
-                    {
-                        SessionId = SessionId,
-                        Visible = CSPCarVisibility.Visible
-                    });
-                }
+                SendVisibilityAfterAiControlChange();
 
                 AiReset();
             }
         }
     }
+
+    /// <summary>
+    /// HideAiCars hides the slot while the AI drives it. With solo sessions configured, <see cref="SoloSessionService"/>
+    /// sends the update instead (<see cref="AiControlChanged"/>), ordered against session changes: a player taking over
+    /// the slot in a solo session stays hidden for the others.
+    /// </summary>
+    private void SendVisibilityAfterAiControlChange()
+    {
+        if (_sessionManager.SoloSessionsEnabled)
+            AiControlChanged?.Invoke(this);
+        else if (_configuration.Extra.AiParams.HideAiCars)
+            _entryCarManager.SendCarVisibility(this, aiDriven: AiControlled, soloSession: false);
+    }
+
+    /// <summary>Fires when the AI took over a slot or handed it to a player, only while solo sessions are configured.</summary>
+    internal event Action<EntryCar>? AiControlChanged;
 
     public void SetAiOverbooking(int count)
     {

@@ -62,6 +62,8 @@ public class Startup
         
         // Services are started sequentially, some services depend on others so order is important
         builder.RegisterType<ACServer>().AsSelf().As<IHostedService>().SingleInstance();
+        // Before the TCP server, so that no client connects before solo sessions hook its first update
+        builder.RegisterType<SoloSessionService>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<ACTcpServer>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<ACUdpServer>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<ConnectionGhostService>().AsSelf().As<IHostedService>().SingleInstance();
