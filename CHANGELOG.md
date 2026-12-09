@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.2.0 (2026-12-09)
 
 - Fix: connection ghosting (v1.1.0) never ran, its evaluation was skipped from the start by an overflow; it now works as
   described, including the disconnect after more than 5 ghost phases per session
