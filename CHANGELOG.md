@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.3.2 (2026-12-09)
 
 - Checksum diagnostics: at startup the server logs its working directory, where `content`, the track folder and
   `system/data` really are (following symbolic links), and for every checksummed file its absolute path, size and MD5,
