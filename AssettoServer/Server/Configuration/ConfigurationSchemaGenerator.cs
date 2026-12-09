@@ -19,13 +19,22 @@ internal class ConfigurationSchemaGenerator : JsonSchemaGenerator, ISchemaProces
     {
     }
 
-    public static string WritePluginConfigurationSchema(LoadedPlugin plugin, string baseFolder = "cfg/schemas")
+    // Schemas are only written by the generate-config command: generating them at startup cost seconds of reflection
+    // and JIT. The server only refers to where generate-config puts them, in the mode line of a config file it creates.
+    public const string DefaultSchemaFolder = "cfg/schemas";
+    private const string ExtraCfgSchemaFileName = "extra_cfg.schema.json";
+
+    public static string ExtraCfgSchemaPath(string baseFolder = DefaultSchemaFolder) => Path.Join(baseFolder, ExtraCfgSchemaFileName);
+
+    public static string PluginConfigurationSchemaPath(LoadedPlugin plugin, string baseFolder = DefaultSchemaFolder) => Path.Join(baseFolder, plugin.SchemaFileName);
+
+    public static string WritePluginConfigurationSchema(LoadedPlugin plugin, string baseFolder = DefaultSchemaFolder)
     {
         if (!plugin.HasConfiguration) throw new InvalidOperationException("Plugin has no configuration");
         return WriteSchema(plugin.ConfigurationType, plugin.SchemaFileName, baseFolder);
     }
 
-    public static string WriteExtraCfgSchema(string baseFolder = "cfg/schemas") => WriteSchema(typeof(ACExtraConfiguration), "extra_cfg.schema.json", baseFolder);
+    public static string WriteExtraCfgSchema(string baseFolder = DefaultSchemaFolder) => WriteSchema(typeof(ACExtraConfiguration), ExtraCfgSchemaFileName, baseFolder);
 
     private static string WriteSchema(Type type, string filename, string baseFolder)
     {

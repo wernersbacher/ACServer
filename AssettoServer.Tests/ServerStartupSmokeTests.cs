@@ -10,7 +10,7 @@ namespace AssettoServer.Tests;
 /// and the real ACServerConfiguration constructor (which ends in ValidateAndThrow), with the server's display name resolver
 /// (installed for all tests by ProductionValidatorOptions). Stops before the host is built, so no ports, plugins or content.
 /// </summary>
-[NonParallelizable] // changes the working directory: the constructor writes cfg/schemas and cfg/reference relative to it
+[NonParallelizable] // changes the working directory: the constructor writes the default cfg files relative to it
 public class ServerStartupSmokeTests
 {
     private string _previousDirectory = null!;
@@ -48,6 +48,11 @@ public class ServerStartupSmokeTests
         Assert.That(File.Exists(Path.Join("cfg", "extra_cfg.yml")));
         Assert.That(config.Sessions, Is.Not.Empty);
         Assert.That(config.EntryList.Cars, Is.Not.Empty);
+        // schema and reference configuration cost seconds at startup: only generate-config writes them
+        Assert.That(Directory.Exists(Path.Join("cfg", "schemas")), Is.False);
+        Assert.That(Directory.Exists(Path.Join("cfg", "reference")), Is.False);
+        Assert.That(File.ReadLines(Path.Join("cfg", "extra_cfg.yml")).First(),
+            Does.Match(@"^# yaml-language-server: \$schema=schemas[/\\]extra_cfg\.schema\.json$"));
     }
 
     [Test]

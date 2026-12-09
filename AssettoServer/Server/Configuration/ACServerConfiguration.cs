@@ -69,13 +69,9 @@ public partial class ACServerConfiguration
         ServerVersion = ThisAssembly.AssemblyInformationalVersion;
         Sessions = PrepareSessions();
 
-        var extraCfgSchemaPath = ConfigurationSchemaGenerator.WriteExtraCfgSchema();
-        LoadExtraConfig(locations.ExtraCfgPath, extraCfgSchemaPath);
-        ReferenceConfigurationHelper.WriteReferenceConfiguration("extra_cfg.reference.yml",
-            extraCfgSchemaPath, 
-            ACExtraConfiguration.ReferenceConfiguration, 
-            $"AssettoServer {ThisAssembly.AssemblyInformationalVersion}");
-        
+        // Schema and reference configuration are written by generate-config only, not at every startup
+        LoadExtraConfig(locations.ExtraCfgPath, ConfigurationSchemaGenerator.ExtraCfgSchemaPath());
+
         CSPTrackOptions = CSPTrackOptions.Parse(Server.Track, Extra.MinimumCSPVersion);
         Server.Track = CSPTrackOptions.ToString();
 
@@ -310,10 +306,8 @@ public partial class ACServerConfiguration
             var configPath = Path.Join(BaseFolder, plugin.ConfigurationFileName);
             try
             {
-                var schemaPath = ConfigurationSchemaGenerator.WritePluginConfigurationSchema(plugin);
-                ReferenceConfigurationHelper.WriteReferenceConfiguration(plugin.ReferenceConfigurationFileName,
-                    schemaPath, plugin.ReferenceConfiguration, plugin.Name);
-                
+                var schemaPath = ConfigurationSchemaGenerator.PluginConfigurationSchemaPath(plugin);
+
                 if (File.Exists(configPath) && builder != null)
                 {
                     var deserializer = new DeserializerBuilder().Build();

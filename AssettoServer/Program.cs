@@ -58,6 +58,8 @@ public static class Program
     public static bool IsContentManager { get; private set; }
     public static ConfigurationLocations? ConfigurationLocations { get; private set; }
     public static bool IsRestarting { get; private set; }
+    // Stopwatch timestamp of the start of the current server run (also after an in-process restart), for startup timing
+    internal static long ServerStartTimestamp { get; private set; } = Stopwatch.GetTimestamp();
     
     private static bool _loadPluginsFromWorkdir;
     private static TaskCompletionSource<StartOptions> _restartTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -201,13 +203,15 @@ public static class Program
         bool useVerboseLogging,
         CancellationToken token = default)
     {
+        ServerStartTimestamp = Stopwatch.GetTimestamp();
         ConfigurationLocations = ConfigurationLocations.FromOptions(preset, serverCfgPath, entryListPath);
-        
+
         try
         {
             var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides);
 
             Logging.CreateLogger(IsContentManager, preset, useVerboseLogging, config.Extra.RedactIpAddresses, config.Extra.LokiSettings);
+            Log.Debug("Configuration loaded in {ElapsedMs:0} ms", Stopwatch.GetElapsedTime(ServerStartTimestamp).TotalMilliseconds);
 
             if (!string.IsNullOrEmpty(preset))
             {

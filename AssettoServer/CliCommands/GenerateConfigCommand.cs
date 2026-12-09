@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AssettoServer.Server.Configuration;
+using AssettoServer.Server.Configuration.Extra;
 using AssettoServer.Server.Plugin;
 using Serilog;
 
@@ -43,7 +44,9 @@ public static class GenerateConfigCommand
             ReferenceConfigurationHelper.WriteReferenceConfiguration(plugin.ReferenceConfigurationFileName, pluginSchemaPath, plugin.ReferenceConfiguration, plugin.Name, referencePath);
         }
 
-        ConfigurationSchemaGenerator.WriteExtraCfgSchema(schemaPath);
+        var extraCfgSchemaPath = ConfigurationSchemaGenerator.WriteExtraCfgSchema(schemaPath);
+        ReferenceConfigurationHelper.WriteReferenceConfiguration("extra_cfg.reference.yml", extraCfgSchemaPath,
+            ACExtraConfiguration.ReferenceConfiguration, $"AssettoServer {ThisAssembly.AssemblyInformationalVersion}", referencePath);
 
         Log.Information("Reference configuration generated in {Path}", path);
     }

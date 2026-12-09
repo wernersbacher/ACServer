@@ -3,6 +3,15 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- Faster startup: the server no longer writes the JSON schemas (`cfg/schemas`) and reference configurations
+  (`cfg/reference`) of `extra_cfg.yml` and the plugins at every start, which took about 10 s. `generate-config` writes
+  them on demand, now including `extra_cfg.reference.yml`
+- Release builds are published ReadyToRun (precompiled), so less code has to be compiled at startup; the binary grows
+- The startup log shows how long loading the configuration and the plugins took (debug) and the whole startup
+  (`Server startup completed in … s`)
+
 ## v1.3.2 (2026-12-09)
 
 - Checksum diagnostics: at startup the server logs its working directory, where `content`, the track folder and

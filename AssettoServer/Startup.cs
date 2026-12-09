@@ -1,8 +1,10 @@
 ﻿using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
+using Serilog;
 using AssettoServer.Commands;
 using AssettoServer.Commands.Contexts;
 using AssettoServer.Commands.TypeParsers;
@@ -217,8 +219,10 @@ public class Startup
 
         if (_configuration.Extra.EnablePlugins != null)
         {
+            var pluginLoadStart = Stopwatch.GetTimestamp();
             _loader.LoadPlugins(_configuration.Extra.EnablePlugins);
-            
+            Log.Debug("Loaded {PluginCount} plugins in {ElapsedMs:0} ms", _loader.LoadedPlugins.Count, Stopwatch.GetElapsedTime(pluginLoadStart).TotalMilliseconds);
+
             foreach (var plugin in _loader.LoadedPlugins)
             {
                 plugin.Instance.ConfigureServices(services);

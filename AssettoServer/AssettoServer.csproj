@@ -5,6 +5,8 @@
         <TargetFramework>net11.0</TargetFramework>
         <PublishSingleFile Condition="'$(NO_SINGLE_FILE)' != '1'">true</PublishSingleFile>
         <SelfContained Condition="'$(Configuration)' == 'Release'">true</SelfContained>
+        <!-- Precompiled at publish so startup does not have to JIT the reflection-heavy configuration, DI and hosting code -->
+        <PublishReadyToRun Condition="'$(Configuration)' == 'Release'">true</PublishReadyToRun>
         <DebugType>embedded</DebugType>
         <Nullable>enable</Nullable>
         <PublishBaseDir>..\out-$(RuntimeIdentifier)\</PublishBaseDir>

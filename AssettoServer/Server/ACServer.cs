@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -283,7 +284,7 @@ public class ACServer : BackgroundLifecycleService
         }
         
         
-        Log.Information("Server startup completed");
+        Log.Information("Server startup completed in {StartupSeconds:0.0} s", Stopwatch.GetElapsedTime(Program.ServerStartTimestamp).TotalSeconds);
         return Task.CompletedTask;
     }
 
