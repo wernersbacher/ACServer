@@ -26,11 +26,26 @@ internal sealed class PositionUpdateSequencer
     /// </summary>
     public const long MaxMonotonicHoldMs = 2000;
 
+    /// <summary>
+    /// A rejected update whose sequence id is at most this far behind the reference counts as "slightly behind".
+    /// 64 updates are about one second at the highest common send rate (60 Hz), matching <see cref="MaxStaleTimestampMs"/>.
+    /// </summary>
+    public const int MaxStaleSequenceGap = 64;
+
+    /// <summary>
+    /// A rejected update whose timestamp is at most this far behind the reference counts as "slightly behind".
+    /// Updates delayed by more than <see cref="ResyncTimeoutMs"/> are not plausible reordering of the same stream
+    /// any more but a reset client (restart, counters from 0), which the count based resync exists for.
+    /// </summary>
+    public const long MaxStaleTimestampMs = ResyncTimeoutMs;
+
     private bool _hasAccepted;
     private byte _lastSequenceId;
     private uint _lastRemoteTimestamp;
     private long _lastAcceptedServerTime;
     private int _consecutiveRejects;
+    private byte _lastRejectedSequenceId;
+    private uint _lastRejectedRemoteTimestamp;
 
     private bool _hasTimestamp;
     private long _lastTimestamp;
@@ -44,6 +59,8 @@ internal sealed class PositionUpdateSequencer
         _lastRemoteTimestamp = 0;
         _lastAcceptedServerTime = 0;
         _consecutiveRejects = 0;
+        _lastRejectedSequenceId = 0;
+        _lastRejectedRemoteTimestamp = 0;
         _hasTimestamp = false;
         _lastTimestamp = 0;
     }
@@ -56,7 +73,7 @@ internal sealed class PositionUpdateSequencer
         if (!rejectOutOfOrder
             || !_hasAccepted
             || serverTime - _lastAcceptedServerTime > ResyncTimeoutMs
-            || _consecutiveRejects >= MaxConsecutiveRejects
+            || (_consecutiveRejects >= MaxConsecutiveRejects && !IsCatchingUp(sequenceId, remoteTimestamp))
             || IsNewer(sequenceId, remoteTimestamp))
         {
             _hasAccepted = true;
@@ -68,8 +85,34 @@ internal sealed class PositionUpdateSequencer
         }
 
         _consecutiveRejects++;
+        _lastRejectedSequenceId = sequenceId;
+        _lastRejectedRemoteTimestamp = remoteTimestamp;
         return false;
     }
+
+    /// <summary>
+    /// A stale update that is slightly behind the reference and newer than the previously rejected one belongs to a
+    /// burst of reordered updates that is catching up with the reference (e.g. a slow path flushing its queue). The
+    /// count based resync must not accept it, otherwise the rest of the burst looks newer and rewinds the car.
+    /// The time based resync still accepts it after <see cref="ResyncTimeoutMs"/>, so the car can never freeze.
+    /// </summary>
+    private bool IsCatchingUp(byte sequenceId, uint remoteTimestamp)
+    {
+        int sequenceBehind = (byte)(_lastSequenceId - sequenceId);
+        long timestampBehind = (int)(_lastRemoteTimestamp - remoteTimestamp);
+        return sequenceBehind is >= 1 and <= MaxStaleSequenceGap
+               && timestampBehind is >= 0 and <= MaxStaleTimestampMs
+               && CompareSequenceId(sequenceId, _lastRejectedSequenceId) > 0
+               && CompareRemoteTimestamp(remoteTimestamp, _lastRejectedRemoteTimestamp) >= 0;
+    }
+
+    /// <summary>
+    /// Raw timestamp of an update in server time (client timestamp + clock offset). Without a clock offset estimate
+    /// (before the first pong) the client clock is meaningless on the server timeline, so the arrival time is used:
+    /// the update just arrived, so it is the best estimate there is.
+    /// </summary>
+    public static long GetRawTimestamp(uint remoteTimestamp, int timeOffset, bool hasClockEstimate, long serverTime)
+        => hasClockEstimate ? remoteTimestamp + (long)timeOffset : serverTime;
 
     private bool IsNewer(byte sequenceId, uint remoteTimestamp)
     {

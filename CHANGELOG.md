@@ -11,6 +11,23 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
   `CLIENT_SEND_INTERVAL_HZ` arrived, in the last `PacketLossWindowMs` (2000), for `PacketLossGraceMs` (2000, at least the
   window, so a single dropout below 1 s never makes a ghost, only repeated or lasting loss does). 0 disables either check. Collisions only come back once the loss is at most half the limit and the rate at least
   halfway between the limit and 100 %
+- The packet loss measurement cannot be fooled or misled: replayed or duplicated old sequence ids neither hide loss nor
+  count as received, a late update only takes back its own loss, a client that never advances its sequence id is no
+  low update rate, gaps above 64 ids at high send rates are estimated from time, loss stays visible after a long outage,
+  and memory and CPU stay bounded under a flood. The validator requires at least 10 expected updates per
+  `PacketLossWindowMs`
+- Fix: a burst of late, reordered position updates could make a car jump back and replay its last metres for the other
+  players; such a catching-up burst is no longer accepted by the resync after 4 rejected updates (the 1 s resync still
+  guarantees that a car never freezes)
+- Fix: the first position updates of a player, before the first ping response, were forwarded with a timestamp up to
+  24 days old; they now carry their arrival time
+- Fix: clock sync could take minutes to follow a real client clock jump when slow ping samples were interleaved with
+  fast ones
+- Fix: position updates with an infinite rotation passed validation and were forwarded, which can break the physics of
+  the other players
+- Fix: truncated UDP datagrams were zero-padded and applied, a short position update could teleport a car to the
+  origin; datagrams too short for their packet type are dropped (logged once). Datagrams larger than 1500 bytes no
+  longer log an error with stack trace each
 
 ## v1.2.0 (2026-12-09)
 

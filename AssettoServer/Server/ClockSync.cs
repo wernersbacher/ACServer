@@ -125,6 +125,12 @@ public sealed class ClockSync
         // The true offset is within half the round trip time of a sample's offset, so a larger deviation means the current estimate is wrong
         if (Math.Abs((long)deviation) <= sample.RoundTripTime / 2 + StepToleranceMs)
         {
+            // Only a sample at least as trustworthy (round trip time not higher) as a pending candidate refutes the
+            // candidates. A slower sample is within tolerance merely because its tolerance is larger; letting it reset
+            // the confirmation lets interleaved slow samples block a real step indefinitely.
+            if (_stepCount > 0 && sample.RoundTripTime > MaxStepCandidateRoundTripTime())
+                return false;
+
             _stepCount = 0;
             return false;
         }
@@ -149,6 +155,14 @@ public sealed class ClockSync
         Offset = BestWindowSample().Offset;
         UpdateRoundTripTime();
         return true;
+    }
+
+    private int MaxStepCandidateRoundTripTime()
+    {
+        int max = 0;
+        for (int i = 0; i < _stepCount; i++)
+            max = Math.Max(max, _stepCandidates[i].RoundTripTime);
+        return max;
     }
 
     private void AddToWindow(in Sample sample)

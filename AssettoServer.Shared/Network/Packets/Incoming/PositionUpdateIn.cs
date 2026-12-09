@@ -63,10 +63,13 @@ public readonly struct PositionUpdateIn : IOutgoingNetworkPacket
         NormalizedPosition = normalizedPosition;
     }
 
-    // Packets like this can crash the physics thread of other players
+    // Packets like this can crash the physics thread of other players.
+    // Infinite position and velocity fail the range checks; rotation has no range check, so it must be finite
+    // (sin/cos of an infinite angle is NaN on the receiving clients).
     public bool IsValid()
     {
-        return !Position.ContainsNaN() && !Rotation.ContainsNaN() && !Velocity.ContainsNaN()
+        return !Position.ContainsNaN() && !Velocity.ContainsNaN()
+               && float.IsFinite(Rotation.X) && float.IsFinite(Rotation.Y) && float.IsFinite(Rotation.Z)
                && !Position.ContainsAbsLargerThan(100_000.0f) && !Velocity.ContainsAbsLargerThan(500.0f);
     }
     

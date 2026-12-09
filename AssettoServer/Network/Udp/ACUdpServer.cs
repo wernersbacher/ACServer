@@ -29,6 +29,25 @@ public class ACUdpServer : BackgroundService
     private readonly ConcurrentDictionary<SocketAddress, ACTcpClient> _endpointClients = new();
     private static readonly byte[] CarConnectResponse = [(byte)ACServerProtocol.CarConnect];
     private readonly byte[] _lobbyCheckResponse;
+    private long _oversizedDatagrams;
+    private long _shortDatagrams;
+
+    private static readonly int PositionUpdateDatagramSize = 1 + Marshal.SizeOf<PositionUpdateIn>();
+    private const int PingResponseDatagramSize = 1 + sizeof(int) + sizeof(int);
+
+    /// <summary>
+    /// Smallest datagram, packet id included, that carries a complete packet of this type. The packet reader pads a
+    /// short datagram with zeros, so a truncated position update would otherwise be applied as a real one at the origin.
+    /// </summary>
+    internal static int MinimumDatagramSize(ACServerProtocol packetId) => packetId switch
+    {
+        ACServerProtocol.PositionUpdate => PositionUpdateDatagramSize,
+        ACServerProtocol.PingPong => PingResponseDatagramSize,
+        ACServerProtocol.CarConnect => 2,
+        ACServerProtocol.SessionRequest => 2,
+        ACServerProtocol.Extended => 2,
+        _ => 1
+    };
 
     public ACUdpServer(SessionManager sessionManager,
         ACServerConfiguration configuration,
@@ -71,6 +90,12 @@ public class ACUdpServer : BackgroundService
                 OnReceived(address, buffer, bytesRead);
             }
             catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut) { }
+            // A datagram larger than the buffer is no AC packet. Anyone can send one, so it must not flood the error log.
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.MessageSize)
+            {
+                if (Interlocked.Increment(ref _oversizedDatagrams) == 1)
+                    Log.Warning("Dropped a UDP datagram larger than {BufferSize} bytes, further ones are dropped silently", buffer.Length);
+            }
             catch (Exception ex)
             {
                 Log.Error(ex, "Error in UDP receive loop");
@@ -95,12 +120,17 @@ public class ACUdpServer : BackgroundService
             var packetReader = new PacketReader(null, buffer.AsMemory(0, size));
 
             var packetId = (ACServerProtocol)packetReader.Read<byte>();
+            if (size < MinimumDatagramSize(packetId))
+            {
+                // Once, so a client that really sends shorter packets shows up in the log instead of silently freezing
+                if (_endpointClients.ContainsKey(address) && Interlocked.Increment(ref _shortDatagrams) == 1)
+                    Log.Warning("Dropped a truncated UDP packet {PacketId} of {Size} bytes (expected at least {MinimumSize}) from a connected client, further ones are dropped silently",
+                        packetId, size, MinimumDatagramSize(packetId));
+                return;
+            }
 
             if (packetId == ACServerProtocol.CarConnect)
             {
-                if (size < 2)
-                    return;
-
                 int sessionId = packetReader.Read<byte>();
                 if (_entryCarManager.ConnectedCars.TryGetValue(sessionId, out EntryCar? car) &&
                     car.Client is { IsDisconnectRequested: false } connectingClient)

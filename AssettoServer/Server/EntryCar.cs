@@ -228,7 +228,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
 
         long serverTime = _sessionManager.ServerTimeMilliseconds;
         // Before the sequencer: a late update the sequencer drops still arrived and takes back a lost one
-        _positionUpdateLossTracker.Record(positionUpdate.PakSequenceId, serverTime);
+        _positionUpdateLossTracker.Record(positionUpdate.PakSequenceId, positionUpdate.LastRemoteTimestamp, serverTime);
         if (!_positionUpdateSequencer.TryAccept(positionUpdate.PakSequenceId, positionUpdate.LastRemoteTimestamp, serverTime,
                 _configuration.Extra.Network.RejectOutOfOrderUpdates))
         {
@@ -262,7 +262,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             Log.Debug("Status flag from {0:X} to {1:X}", Status.StatusFlag, positionUpdate.StatusFlag);
         }*/
 
-        Status.Timestamp = _positionUpdateSequencer.SanitizeTimestamp(LastRemoteTimestamp + TimeOffset, serverTime);
+        Status.Timestamp = _positionUpdateSequencer.SanitizeTimestamp(
+            PositionUpdateSequencer.GetRawTimestamp(LastRemoteTimestamp, TimeOffset, ClockSync.HasEstimate, serverTime), serverTime);
         Status.PakSequenceId = positionUpdate.PakSequenceId;
         Status.Position = positionUpdate.Position;
         Status.Rotation = positionUpdate.Rotation;

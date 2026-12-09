@@ -1,5 +1,6 @@
 ﻿using FluentValidation;
 
+using AssettoServer.Server.Configuration.Extra;
 using AssettoServer.Shared.Model;
 
 namespace AssettoServer.Server.Configuration;
@@ -80,6 +81,13 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
             });
         });
 
+        RuleFor(cfg => cfg)
+            .Must(HasEnoughUpdatesPerPacketLossWindow)
+            .OverridePropertyName($"{nameof(ACServerConfiguration.Extra)}.{nameof(ACExtraConfiguration.Network)}.{nameof(NetworkConfiguration.ConnectionGhosting)}.{nameof(ConnectionGhostingConfiguration.PacketLossWindowMs)}")
+            .WithMessage(cfg => $"CLIENT_SEND_INTERVAL_HZ ({cfg.Server?.RefreshRateHz}) * PacketLossWindowMs ({cfg.Extra?.Network?.ConnectionGhosting?.PacketLossWindowMs}) / 1000 must be at least {MinUpdatesPerPacketLossWindow}: " +
+                                $"with fewer expected position updates per window, packet loss and update rate are too coarse and a perfect connection can look bad. " +
+                                $"Increase PacketLossWindowMs or CLIENT_SEND_INTERVAL_HZ, or disable MaxPacketLossPercent and MinUpdateRatePercent");
+
         RuleFor(cfg => cfg.Server).ChildRules(server =>
         {
             server.RuleFor(s => s.Track).NotEmpty();
@@ -135,5 +143,17 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                 car.RuleFor(c => c.Ballast).GreaterThanOrEqualTo(0);
             });
         });
+    }
+
+    /// <summary>Expected position updates per PacketLossWindowMs needed for meaningful packet loss and update rate.</summary>
+    internal const int MinUpdatesPerPacketLossWindow = 10;
+
+    private static bool HasEnoughUpdatesPerPacketLossWindow(ACServerConfiguration cfg)
+    {
+        var ghosting = cfg.Extra?.Network?.ConnectionGhosting;
+        if (cfg.Server == null || ghosting is not { Enabled: true }) return true;
+        if (ghosting.MaxPacketLossPercent <= 0 && ghosting.MinUpdateRatePercent <= 0) return true;
+
+        return (long)cfg.Server.RefreshRateHz * ghosting.PacketLossWindowMs >= MinUpdatesPerPacketLossWindow * 1000L;
     }
 }

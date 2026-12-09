@@ -239,12 +239,14 @@ public class PositionUpdateLossTrackerTests
         var tracker = Create();
         tracker.Record(0, T0);
         tracker.Record(128, T0 + 50);
+        // 128 was never counted as lost (it is from before the first update), so it is ignored completely:
+        // neither received nor lost. Older ids that were not missing must not dilute the loss.
         // Still contiguous to 0, as 128 did not become the highest id
         tracker.Record(1, T0 + 100);
 
         var stats = tracker.GetStats(T0 + 100);
         Assert.That(stats.LossPercent, Is.EqualTo(0f));
-        Assert.That(stats.UpdateRatePercent, Is.EqualTo(Rate(3)).Within(1e-4f));
+        Assert.That(stats.UpdateRatePercent, Is.EqualTo(Rate(2)).Within(1e-4f));
     }
 
     [Test]
@@ -288,18 +290,19 @@ public class PositionUpdateLossTrackerTests
         tracker.Record(0, T0);
         tracker.Record(1, T0 + 50);
         tracker.Record(2, T0 + 100);
-        // Older ids although nothing was lost
+        // Older ids although nothing was lost: a duplicate and an id from before the first update. Neither was counted
+        // as lost, so both are ignored completely (neither received nor lost), otherwise replays would dilute the loss.
         tracker.Record(1, T0 + 150);
         tracker.Record(250, T0 + 200);
 
         var stats = tracker.GetStats(T0 + 200);
         Assert.That(stats.LossPercent, Is.EqualTo(0f));
-        Assert.That(stats.UpdateRatePercent, Is.EqualTo(Rate(5)).Within(1e-4f));
+        Assert.That(stats.UpdateRatePercent, Is.EqualTo(Rate(3)).Within(1e-4f));
 
         // A later gap still counts in full, nothing negative was banked
         tracker.Record(4, T0 + 250);
         var after = tracker.GetStats(T0 + 250);
-        Assert.That(after.LossPercent, Is.EqualTo(Loss(1, 6)).Within(1e-3f));
+        Assert.That(after.LossPercent, Is.EqualTo(Loss(1, 4)).Within(1e-3f));
     }
 
     [Test]
@@ -309,13 +312,14 @@ public class PositionUpdateLossTrackerTests
         tracker.Record(0, T0);
         tracker.Record(2, T0 + 50);
         tracker.Record(1, T0 + 60);
+        // Duplicates of the late update: it already took its loss back, the copies are ignored completely
         tracker.Record(1, T0 + 70);
         tracker.Record(1, T0 + 80);
 
         Assert.That(tracker.GetStats(T0 + 80).LossPercent, Is.EqualTo(0f));
 
         tracker.Record(4, T0 + 100);
-        Assert.That(tracker.GetStats(T0 + 100).LossPercent, Is.EqualTo(Loss(1, 6)).Within(1e-3f));
+        Assert.That(tracker.GetStats(T0 + 100).LossPercent, Is.EqualTo(Loss(1, 4)).Within(1e-3f));
     }
 
     [Test]
