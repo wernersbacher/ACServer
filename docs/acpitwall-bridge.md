@@ -4,7 +4,7 @@ The bridge connects AssettoServer to the ACPitwall instance that started it. Pro
 
 - `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result (unchanged from protocol 1).
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
-- `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps), only the kinds ACPitwall asks for over the command channel.
+- `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps, short clips of collisions), the connection quality of each driver, only the kinds ACPitwall asks for over the command channel.
 
 On top of the command channel and the server events it carries the messages of ACPitwall's Steward app (CSP online events, "App messages").
 
@@ -33,7 +33,8 @@ POST /commands
 {
   "results": [{"id": "6f1c...", "ok": true, "detail": "sent to the pits, collisions off"},
               {"id": "a2e0...", "ok": false, "error": "stale_car", "detail": "car 3 is driven by someone else"}],
-  "capabilities": ["pit", "disqualify", "ballast", "message", "broadcast", "collisions", "kick", "ban"]
+  "capabilities": ["pit", "disqualify", "ballast", "message", "broadcast", "collisions", "kick", "ban",
+                   "next_session", "restart_session", "set_session"]
 }
 ```
 
@@ -53,7 +54,7 @@ Every command has an `id` (at most 64 characters, ACPitwall uses UUIDs). ACPitwa
 
 ### Addressing
 
-Every command but `broadcast` names the car by its session car id (`carId`, the index in the entry list, as in the UDP plugin protocol) and the SteamID64 of the driver ACPitwall means (`guid`, a string). AssettoServer refuses the command if the car does not exist (`invalid_car`), nobody drives it (`not_connected`) or someone else drives it (`stale_car`), also when the driver changes while the command runs.
+Every command but `broadcast` and the session commands (`next_session`, `restart_session`, `set_session`; they ignore `carId` and `guid`) names the car by its session car id (`carId`, the index in the entry list, as in the UDP plugin protocol) and the SteamID64 of the driver ACPitwall means (`guid`, a string). AssettoServer refuses the command if the car does not exist (`invalid_car`), nobody drives it (`not_connected`) or someone else drives it (`stale_car`), also when the driver changes while the command runs.
 
 ### Commands
 
@@ -68,6 +69,11 @@ Every command but `broadcast` names the car by its session car id (`carId`, the 
 | `kick` | `reason` (optional) | Kicks the driver. |
 | `ban` | `reason` (optional) | Bans the driver (blacklist, as `/ban`). |
 | `app_message` | `payload` | Message to the Steward app of the car, only while the app messages are on ("App messages" below). |
+| `next_session` | no car | Moves on to the next session (as the admin command `/next_session`). On the last session without `LOOP_MODE` no session follows: unlike `/next_session` the command changes nothing and the server keeps running (`failed`, `detail` says so). |
+| `restart_session` | no car | Restarts the session (as `/restart_session`). |
+| `set_session` | `sessionIndex` (index of the session in the configuration), no car | Switches to that session. |
+
+The session commands are refused with `failed` (nothing changed) while a client is still loading or the result of the session is being finalized. A repeated id is answered with the first result, so a `next_session` delivered again never skips a session.
 
 ### Results
 
@@ -95,7 +101,7 @@ Every poll of the command channel carries two more lists:
 ```json
 POST /commands
 {"results": [], "capabilities": [...],
- "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision", "drs_crossing", "wrong_way", "jump"],
+ "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision", "drs_crossing", "wrong_way", "jump", "connection_quality", "incident"],
  "events": ["tyre_compound", "jump_start"]}
 ```
 
@@ -126,7 +132,9 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 | `drs_crossing` | `zone` (index of the zone in `drs_zones.ini`), `detection` (its detection point), `aheadCarId` and `gapMs` (both absent: no car crossed it within 60 s before) | the car crossed the detection point of a DRS zone; `serverTimeMs` is the moment of the crossing (see Positions) |
 | `wrong_way` | `durationMs`, `speedKmh`, `spline`, `x`/`y`/`z` | the car drove backwards along the track for some seconds (once per episode) |
 | `jump` | `x`/`y`/`z` (where it was), `toX`/`toY`/`toZ` (where it landed), `speedKmh` (before), `speedAfterKmh`, `stepMs`, `landing` (`pits`, `track`, `unknown`) | the car moved between two position updates far more than it can have driven |
+| `incident` | `otherCarId`, `speedKmh`, `x`/`y`/`z` (of the first collision), `fromMs`, `toMs`, `contacts`, `cars` (see Incidents) | a clip of the movement of the cars involved in a collision, 5 s before the first collision to 2 s after the latest; `carId`/`guid` are the car that reported the first collision, `serverTimeMs` when the server received that report |
 | `app_message` | `payload` (the app's message) | a message of the driver's Steward app, only while the app messages are on ("App messages" below) |
+| `connection_quality` | `reason` (`period`, `ghost_started`, `ghost_ended`), `intervalMs`, `pingMs`, `pingSamples`, `pingMaxMs`, `jitterMs`, `clockOffsetMs`, `clockOffsetChangeMs`, `updatesPerSec`, `staleUpdates`, `gapMaxMs`, `ghostPhases`, `ghostMs`, `ghosted` | every 10 s per driver, and when a ghost phase of the driver starts or ends (see Connection quality) |
 
 ### Positions
 
@@ -138,11 +146,65 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 
 The pit lane is not evaluated: the server does not know where it is. The game knows it from the track's 3D model (the pit lane surfaces), which AssettoServer does not load, and the AI line `pit_lane.ai` only describes a line through the pit lane, not where it starts and ends next to the track; pit lane speeding stays a matter of the client app.
 
+### Connection quality
+
+`connection_quality` tells the stewards how good a driver's connection was, so they can see why a car ghosted or warped (`StewardConnectionQualityTracker`). It reuses what the server measures anyway: the ping samples of the clock sync, the position updates and the ones dropped as stale (out of order), and the ghost phases of connection ghosting. Position updates and ping samples are only counted while ACPitwall asks for the kind (per car counters in arrays sized at the start: an update allocates nothing).
+
+A driver is reported from its first position update on (not while loading), every 10 s counted from then, so the reports of the cars are spread out; also when it sends nothing any more, which is the interesting case. A ghost phase that starts or ends reports at once (`reason`), but never sooner than 2 s after the car's previous report; `intervalMs` is then shorter. A new driver, a new session and ACPitwall asking for the kind start a new interval. When the driver leaves, its last interval is not reported. `serverTimeMs` is the end of the interval.
+
+| field | meaning |
+| --- | --- |
+| `intervalMs` | length of the interval (10000, shorter for a ghost report) |
+| `pingMs` | the ping now: median round trip time of the last ping samples (16 by default), as the server uses it; absent before the first sample |
+| `pingSamples` | ping samples in the interval (one every ping interval, 1 s by default; none: the client answered no ping) |
+| `pingMaxMs`, `jitterMs` | the highest round trip time of a sample in the interval and the mean change between consecutive samples (the first against the last sample of the previous interval); absent without samples |
+| `clockOffsetMs` | the clock offset now (server time minus client time, ms; arbitrary in itself, it depends on when the client started) |
+| `clockOffsetChangeMs` | how much the clock offset changed since the previous report (a jump of the client's clock); absent in the first report of a driver and of a session |
+| `updatesPerSec` | position updates the server accepted per second in the interval (one decimal; the client sends at most `CLIENT_SEND_INTERVAL_HZ`) |
+| `staleUpdates` | position updates dropped in the interval because a newer one had arrived (reordered UDP packets) |
+| `gapMaxMs` | the longest time without an accepted position update that ended in the interval or still runs at its end, measured from the update before it (which may lie in an earlier interval or session) |
+| `ghostPhases`, `ghostMs` | the ghost phases of the driver (SteamID) in the session and their total length up to now, also over a reconnect (as connection ghosting counts them); a phase running at a session change goes on, counted from the session start, not as a new phase |
+| `ghosted` | whether the car is a ghost now |
+
+Per interval: `pingSamples`, `pingMaxMs`, `jitterMs`, `updatesPerSec`, `staleUpdates`, `gapMaxMs`, `clockOffsetChangeMs`. Now: `pingMs`, `clockOffsetMs`, `ghosted`. Cumulative in the session: `ghostPhases`, `ghostMs`. The three ghost fields are absent while connection ghosting is off.
+
+### Incidents
+
+`incident` gives the Steward the movement of the cars around a collision, so it can replay it in 2D and judge who caused it (`StewardIncidentRecorder`). Only while ACPitwall asks for `incident` AssettoServer keeps the last 5 s of the accepted position updates (the ones the server applies, never a stale or reordered one) of every car with a connected driver in a ring buffer per car; otherwise nothing is recorded and an update costs one check. Sample times are those of the position updates mapped to the server clock (see Positions).
+
+- **Opening**: a `collision` report of a client opens an incident with the reporting car and the other car (none for the environment; a car without a connected driver is listed in `contacts`, but not recorded). Their history from 5 s before the collision on is taken, and their updates are added until the incident closes, 2 s after its latest collision, but at most 5 s after its first: a clip spans at most 10 s.
+- **Merging**: a collision of a car already in an open incident (the report of the other client of the same contact, repeated contacts, a pile-up) goes into that incident and moves its end; one connecting two open incidents merges them into the older one. A collision after an incident closed opens a new one.
+- **Drivers**: `cars` names the driver at the time of the collision. A driver who leaves (or a car that changes hands) before the clip ends has `left: true` and samples up to then; a new driver of the car who collides again within the incident is another entry with the same `carId`. Unlike other events an incident is sent when a driver of it is gone.
+- **Sessions**: a new session closes the open incidents at once (their clip ends there) and they are sent with the `session` and `sessionIndex` of the first collision; the histories are dropped (the game places the cars again).
+- **Limits**: at most 8 open incidents, 8 cars per incident and 24 recorded cars in all, 64 entries in `contacts`; a car opens at most 3 incidents at once and one more every 20 s (a token bucket of its own per car that a reconnect does not refill, separate from the one of the client-caused kinds; joining an open incident is free). What is over a limit is not recorded (a car without room is left out of the clip). An incident no longer wanted is dropped.
+- **Rate**: samples closer together than 0.75 of the configured send interval (`CLIENT_SEND_INTERVAL_HZ`, taken as at most 60 Hz) are skipped, so a client that sends faster than configured cannot shorten its history; a sample more than 2 s older than the car's latest is a clock jump and drops the car's history (its part of an open incident ends there, `left: true`). Teleports and resets inside a clip stay as they came (`jump`, `car_reset` and `pit_teleport` report them).
+- **Memory**: fixed, allocated when `incident` is first asked for, an update allocates nothing (about 90 ns, `StewardIncidentRecorderTests.BenchmarkAnUpdateAllocatesNothingAndIsCheap`). A sample takes 40 bytes; the ring of a car holds ceil(5000 ms / spacing) + 1 samples (201 at 30 Hz, 8 KB; 401 at 60 Hz, 16 KB) and the 24 participant slots ring + ceil(5000 ms / spacing) + 1 each (386 KB at 30 Hz, 770 KB at 60 Hz). Worst case 255 cars at 60 Hz: 4.1 MB + 770 KB; 24 cars at 30 Hz: 193 KB + 386 KB.
+
+Payload (times in ms relative to `serverTimeMs`, the first collision):
+
+```json
+{"kind": "incident", "carId": 3, "guid": "76561198000000003", "session": 2, "sessionIndex": 1,
+ "serverTimeMs": 912345, "wallTimeMs": 1733670000000, "otherCarId": 5, "speedKmh": 42.3, "x": 101.5, "y": 2.1, "z": -340.2,
+ "fromMs": -5000, "toMs": 2400,
+ "contacts": [[0, 3, 5, 42.3, 101.5, 2.1, -340.2], [400, 5, 3, 40.1, 101.9, 2.1, -341.0]],
+ "cars": [{"carId": 3, "guid": "76561198000000003", "samples": [[-5000, 80.12, 2.1, -250.3, 0.4, 0, -18.1, -1.571, 0.41234], ...]},
+          {"carId": 5, "guid": "76561198000000005", "samples": [...], "left": true}]}
+```
+
+| field | meaning |
+| --- | --- |
+| `fromMs`, `toMs` | the clip window: `fromMs` is -5000, `toMs` the end (2 s after the latest collision, at most 5000; earlier at a session change) |
+| `contacts` | the collisions in time order, each `[t, carId, otherCarId, speedKmh, x, y, z]`: when the server received the report, the reporting car, the other car (`null`: the environment), the relative speed, where |
+| `cars` | the recorded cars: `carId`, `guid` (the driver at the time of the collision), `samples`, `left` (only when `true`) |
+| `samples` | oldest first, each `[t, x, y, z, vx, vy, vz, heading, spline]`: sample time, world position (m, 0.01), velocity (m/s, 0.1), heading (the yaw of the update's rotation in radians, wrapped into -pi..pi, 0.001), normalised spline position (0.00001). A car's history may be shorter than 5 s (it joined or the incidents were asked for later). |
+
+A value that is not finite or out of range (a position beyond 100 km, a speed beyond 1000 m/s, a spline position outside 0..1) is `null`. A clip has at most 400 samples per car (more, from a send rate above 40 Hz, are thinned evenly, keeping the first and the last), so the largest possible incident is about 241 KB of JSON (`StewardIncidentRecorderTests.TheWorstCaseIncidentStaysFarBelowTheBodyLimit`), less than half a batch; a 2-car incident at 30 Hz is about 25 KB.
+
 ### Delivery
 
-The events are queued without ever blocking the game loop: at most 1024 wait; when the queue is full the oldest is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once, in a body of at most 512 KiB (more events wait for the next batch). The JSON escapes only what JSON requires (quote, backslash, control characters), not `&`, `+`, `<`, `>`, `'` or `` ` ``. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `413` sends the same events again in batches of half the size (a single event that is still too large is dropped); a `400` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. `dropped` counts every event lost since the last batch ACPitwall took: dropped by the full queue, in a batch answered `400` or `413`, or one that could not be written as JSON.
+The events are queued without ever blocking the game loop: at most 1024 wait, of them at most 16 `incident`; when the queue is full (or with a 17th incident) the oldest (incident) is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once, in a body of at most 512 KiB (more events wait for the next batch). The JSON escapes only what JSON requires (quote, backslash, control characters), not `&`, `+`, `<`, `>`, `'` or `` ` ``. A batch that fails (network error, 5xx) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `413` sends the same events again in batches of half the size (a single event that is still too large is dropped); a `400` drops the batch; `401`, `404`, `405` or `409` stop the events for the run. `dropped` counts every event lost since the last batch ACPitwall took: dropped by the full queue, in a batch answered `400` or `413`, or one that could not be written as JSON.
 
-The kinds a client causes by what it sends (`tyre_compound`, `mandatory_pit`, `jump_start`, `sector_split`, `collision` and the `pit_teleport` with `session_request`) are limited per car, so one client cannot push the events of other cars out of the queue: a token bucket of 32 events, refilled by 4 per second; `tyre_compound` and `mandatory_pit` only when the value changes within the bridge session (the first report of a driver and of a new session always goes); a `pit_teleport` with `session_request` at most every 5 s. What is over the limit is not sent and not counted in `dropped` (debug log only). Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
+The kinds a client causes by what it sends (`tyre_compound`, `mandatory_pit`, `jump_start`, `sector_split`, `collision` and the `pit_teleport` with `session_request`) are limited per car, so one client cannot push the events of other cars out of the queue: a token bucket of 32 events, refilled by 4 per second; `tyre_compound` and `mandatory_pit` only when the value changes within the bridge session (the first report of a driver and of a new session always goes); a `pit_teleport` with `session_request` at most every 5 s; `incident` has its own limit (see Incidents). What is over the limit is not sent and not counted in `dropped` (debug log only). `connection_quality` is limited by its timing: one event per driver every 10 s (64 drivers: 6.4 per second), at most one every 2 s while its ghost phases come and go. Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
 
 ## App messages
 

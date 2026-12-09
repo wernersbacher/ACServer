@@ -11,11 +11,12 @@ using Serilog;
 namespace AssettoServer.Server;
 
 /// <summary>
-/// A live command of ACPitwall (docs/acpitwall-bridge.md). Every command but "broadcast" names a car by its session car id
-/// and the SteamID of the driver ACPitwall means; a car driven by someone else by now refuses it ("stale_car").
+/// A live command of ACPitwall (docs/acpitwall-bridge.md). Every command but "broadcast" and the session commands names a car
+/// by its session car id and the SteamID of the driver ACPitwall means; a car driven by someone else by now refuses it ("stale_car").
 /// </summary>
 /// <param name="Id">ACPitwall's idempotency key: a command whose id was seen is answered with the first result, not run again.</param>
 /// <param name="Guid">SteamID64 as a string (JSON numbers lose precision above 2^53).</param>
+/// <param name="SessionIndex">set_session: index of the session in the configuration.</param>
 internal sealed record StewardCommand(
     string? Id,
     string? Type,
@@ -27,7 +28,8 @@ internal sealed record StewardCommand(
     string? Message = null,
     string? Reason = null,
     bool Kick = false,
-    string? Payload = null);
+    string? Payload = null,
+    int? SessionIndex = null);
 
 /// <param name="Error">One of <see cref="StewardCommandErrors"/>, null when Ok.</param>
 /// <param name="Detail">English text for logs and admins.</param>
@@ -43,9 +45,13 @@ internal static class StewardCommandTypes
     public const string Collisions = "collisions";
     public const string Kick = "kick";
     public const string Ban = "ban";
+    public const string NextSession = "next_session";
+    public const string RestartSession = "restart_session";
+    public const string SetSession = "set_session";
 
     /// <summary>What this build runs, sent with every poll so ACPitwall offers only these.</summary>
-    public static readonly IReadOnlyList<string> All = [Pit, Disqualify, Ballast, Message, Broadcast, Collisions, Kick, Ban];
+    public static readonly IReadOnlyList<string> All = [Pit, Disqualify, Ballast, Message, Broadcast, Collisions, Kick, Ban,
+        NextSession, RestartSession, SetSession];
 
     /// <summary>
     /// app_message: a message to the driver's Steward app (StewardAppMessages), field payload. Offered only while the app
@@ -115,11 +121,30 @@ internal interface IStewardCommandTarget
     Task<bool> KickAsync(int carId, ulong guid, string? reason);
     Task<bool> BanAsync(int carId, ulong guid, string? reason);
 
+    /// <summary>The number of sessions in the configuration (set_session's sessionIndex is below it).</summary>
+    int SessionCount { get; }
+
+    // The session changes, as the admin commands /next_session and /restart_session (SessionManager).
+    StewardSessionChange NextSession();
+    StewardSessionChange RestartSession();
+    StewardSessionChange SetSession(int sessionIndex);
+
     /// <summary>The app messages are on (StewardAppMessages.Enabled): app_message is offered.</summary>
     bool AppMessagesSupported => false;
 
     /// <summary>Sends the message to the Steward app of the car.</summary>
     StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) => StewardAppSendResult.Stale;
+}
+
+/// <summary>What became of a session command.</summary>
+internal enum StewardSessionChange
+{
+    /// <summary>The session changed.</summary>
+    Changed,
+    /// <summary>Nothing changed: a client is still loading or the result of the session is being finalized.</summary>
+    Blocked,
+    /// <summary>next_session on the last session without LOOP_MODE: no session follows; nothing changed, the server keeps running.</summary>
+    NoNextSession
 }
 
 /// <summary>What became of an app message to a car.</summary>
@@ -206,6 +231,19 @@ internal sealed class StewardCommandExecutor
                 return Error(StewardCommandErrors.Invalid, $"message must have 1 to {MaxMessageLength} characters");
             _target.Broadcast(command.Message!);
             return Ok();
+        }
+
+        // The session commands name no car: carId and guid are ignored, as with broadcast.
+        switch (command.Type)
+        {
+            case StewardCommandTypes.NextSession:
+                return Session(id, _target.NextSession());
+            case StewardCommandTypes.RestartSession:
+                return Session(id, _target.RestartSession());
+            case StewardCommandTypes.SetSession:
+                if (command.SessionIndex is not { } index || index < 0 || index >= _target.SessionCount)
+                    return Error(StewardCommandErrors.Invalid, $"sessionIndex must be 0 to {_target.SessionCount - 1}");
+                return Session(id, _target.SetSession(index));
         }
 
         var appMessage = command.Type == StewardCommandTypes.AppMessage && _target.AppMessagesSupported;
@@ -308,6 +346,13 @@ internal sealed class StewardCommandExecutor
 
         return acted(_target.SetCollisions(carId, guid, false), "sent to the pits, collisions off");
     }
+
+    private static StewardCommandResult Session(string id, StewardSessionChange change) => change switch
+    {
+        StewardSessionChange.Changed => new(id, true),
+        StewardSessionChange.NoNextSession => new(id, false, StewardCommandErrors.Failed, "no session follows the last one (LOOP_MODE off): nothing changed, the server keeps running"),
+        _ => new(id, false, StewardCommandErrors.Failed, "a client is still loading or the session result is being finalized: nothing changed")
+    };
 
     private static bool ValidMessage(string? message) => !string.IsNullOrWhiteSpace(message) && message.Length <= MaxMessageLength;
 

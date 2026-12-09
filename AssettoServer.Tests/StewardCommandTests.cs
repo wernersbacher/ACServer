@@ -181,6 +181,142 @@ public class StewardCommandExecutorTests
         Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Failed));
     }
 
+    [Test]
+    public void OffersTheSessionCommands()
+    {
+        Assert.That(StewardCommandTypes.All, Is.SupersetOf(new[] { "next_session", "restart_session", "set_session" }));
+        Assert.That(StewardCommandTypes.Offered(false), Is.SupersetOf(new[] { "next_session", "restart_session", "set_session" }));
+    }
+
+    [Test]
+    public async Task MovesToTheNextSession()
+    {
+        var target = new FakeTarget();
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "next_session"));
+
+        Assert.That(result, Is.EqualTo(new StewardCommandResult("c1", true)));
+        Assert.That(target.Log, Is.EqualTo(new[] { "next_session 1" }));
+    }
+
+    [Test]
+    public async Task RestartsTheSession()
+    {
+        var target = new FakeTarget();
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "restart_session"));
+
+        Assert.That(result, Is.EqualTo(new StewardCommandResult("c1", true)));
+        Assert.That(target.Log, Is.EqualTo(new[] { "restart_session 0" }));
+    }
+
+    [TestCase(0)]
+    [TestCase(2)]
+    public async Task SetsTheSession(int index)
+    {
+        var target = new FakeTarget();
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "set_session", SessionIndex: index));
+
+        Assert.That(result, Is.EqualTo(new StewardCommandResult("c1", true)));
+        Assert.That(target.Log, Is.EqualTo(new[] { $"set_session {index}" }));
+    }
+
+    [TestCase(null)]
+    [TestCase(-1)]
+    [TestCase(3)]
+    [TestCase(int.MaxValue)]
+    public async Task RefusesASessionIndexOutOfRange(int? index)
+    {
+        var target = new FakeTarget();
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "set_session", SessionIndex: index));
+
+        Assert.That(result.Ok, Is.False);
+        Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Invalid));
+        Assert.That(result.Detail, Is.EqualTo("sessionIndex must be 0 to 2"));
+        Assert.That(target.Log, Is.Empty);
+    }
+
+    [TestCase("next_session", "next_session 1")]
+    [TestCase("restart_session", "restart_session 0")]
+    [TestCase("set_session", "set_session 1")]
+    public async Task SessionCommandsIgnoreACar(string type, string entry)
+    {
+        // as broadcast: the session commands name no car, a carId or guid (even a wrong one) is ignored
+        var target = new FakeTarget();
+        var executor = new StewardCommandExecutor(target);
+
+        var withStaleCar = await executor.ExecuteAsync(Command(type, "c1", carId: 1, guid: "76561198000000002") with { SessionIndex = 1 });
+        var withBadCar = await executor.ExecuteAsync(Command(type, "c2", carId: 9, guid: "x") with { SessionIndex = 1 });
+
+        Assert.That(withStaleCar.Ok, Is.True);
+        Assert.That(withBadCar.Ok, Is.True);
+        Assert.That(target.Log, Has.Count.EqualTo(2).And.Contains(entry));
+    }
+
+    [TestCase("next_session")]
+    [TestCase("restart_session")]
+    [TestCase("set_session")]
+    public async Task ReportsABlockedSessionChangeAsFailed(string type)
+    {
+        var target = new FakeTarget { SessionChange = StewardSessionChange.Blocked };
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", type, SessionIndex: 1));
+
+        Assert.That(result.Ok, Is.False);
+        Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Failed));
+        Assert.That(result.Detail, Does.Contain("still loading").And.Contain("nothing changed"));
+        Assert.That(target.Log, Is.Empty);
+    }
+
+    [Test]
+    public async Task RefusesNextSessionOnTheLastSessionWithoutStoppingTheServer()
+    {
+        var target = new FakeTarget { SessionChange = StewardSessionChange.NoNextSession };
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "next_session"));
+
+        Assert.That(result.Ok, Is.False);
+        Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Failed));
+        Assert.That(result.Detail, Does.Contain("LOOP_MODE").And.Contain("keeps running"));
+    }
+
+    [Test]
+    public async Task ReportsASessionCommandThatThrows()
+    {
+        var target = new FakeTarget { Throw = true };
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(new StewardCommand("c1", "next_session"));
+
+        Assert.That(result.Error, Is.EqualTo(StewardCommandErrors.Failed));
+        Assert.That(result.Detail, Is.EqualTo(nameof(InvalidOperationException)));
+    }
+
+    [Test]
+    public async Task ARedeliveredNextSessionDoesNotSkipASession()
+    {
+        var target = new FakeTarget();
+        var executor = new StewardCommandExecutor(target);
+
+        var first = await executor.ExecuteAsync(new StewardCommand("c1", "next_session"));
+        var again = await executor.ExecuteAsync(new StewardCommand("c1", "next_session"));
+        var other = await executor.ExecuteAsync(new StewardCommand("c2", "next_session"));
+
+        Assert.That(again, Is.EqualTo(first));
+        Assert.That(other.Ok, Is.True);
+        Assert.That(target.Session, Is.EqualTo(2));
+        Assert.That(target.Log, Is.EqualTo(new[] { "next_session 1", "next_session 2" }));
+    }
+
+    [Test]
+    public async Task ARedeliveredFailedSessionCommandKeepsItsFirstResult()
+    {
+        // a refused next_session delivered again once the change would go through still answers the refusal, nothing runs
+        var target = new FakeTarget { SessionChange = StewardSessionChange.Blocked };
+        var executor = new StewardCommandExecutor(target);
+
+        var first = await executor.ExecuteAsync(new StewardCommand("c1", "next_session"));
+        target.SessionChange = StewardSessionChange.Changed;
+        var again = await executor.ExecuteAsync(new StewardCommand("c1", "next_session"));
+
+        Assert.That(again, Is.EqualTo(first));
+        Assert.That(target.Log, Is.Empty);
+    }
+
     internal sealed class FakeTarget : IStewardCommandTarget
     {
         public List<string> Log { get; } = [];
@@ -210,6 +346,26 @@ public class StewardCommandExecutorTests
         public bool SetCollisions(int carId, ulong guid, bool enabled) => Act(carId, guid, $"collisions {carId} {enabled}");
         public Task<bool> KickAsync(int carId, ulong guid, string? reason) => Task.FromResult(Act(carId, guid, $"kick {carId} {reason ?? "-"}"));
         public Task<bool> BanAsync(int carId, ulong guid, string? reason) => Task.FromResult(Act(carId, guid, $"ban {carId} {reason ?? "-"}"));
+
+        // three sessions; Session is the current one, SessionChange what the next change does
+        public int SessionCount => 3;
+        public int Session { get; private set; }
+        public StewardSessionChange SessionChange { get; set; } = StewardSessionChange.Changed;
+
+        private StewardSessionChange Change(int session, string entry)
+        {
+            if (Throw)
+                throw new InvalidOperationException("boom");
+            if (SessionChange != StewardSessionChange.Changed)
+                return SessionChange;
+            Session = session;
+            Log.Add(entry);
+            return StewardSessionChange.Changed;
+        }
+
+        public StewardSessionChange NextSession() => Change(Session + 1, $"next_session {Session + 1}");
+        public StewardSessionChange RestartSession() => Change(Session, $"restart_session {Session}");
+        public StewardSessionChange SetSession(int sessionIndex) => Change(sessionIndex, $"set_session {sessionIndex}");
     }
 }
 
@@ -244,6 +400,16 @@ public class StewardCommandChannelTests
 
         Assert.That(poll.Status, Is.EqualTo(StewardPollStatus.Ok));
         Assert.That(poll.Commands.Single(), Is.EqualTo(new StewardCommand("c1", "ballast", 2, "76561198000000001", 12.5f)));
+    }
+
+    [Test]
+    public async Task ReadsASessionCommandWithoutACar()
+    {
+        using var bridge = Bridge(_ => Task.FromResult(Json("""{"commands":[{"id":"c1","type":"set_session","sessionIndex":2}]}""")));
+
+        var poll = await bridge.PollCommandsAsync([], StewardCommandTypes.All, CancellationToken.None);
+
+        Assert.That(poll.Commands.Single(), Is.EqualTo(new StewardCommand("c1", "set_session", SessionIndex: 2)));
     }
 
     [TestCase(HttpStatusCode.NoContent, (int)StewardPollStatus.Ok)]

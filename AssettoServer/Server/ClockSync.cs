@@ -46,6 +46,10 @@ public sealed class ClockSync
     /// </summary>
     public int Offset { get; private set; }
     public int AcceptedSamples { get; private set; }
+    /// <summary>
+    /// Round trip time of the last accepted sample, unsmoothed (ACPitwall's connection_quality takes its maximum and jitter).
+    /// </summary>
+    public int LastRoundTripTimeMs { get; private set; }
 
     public ClockSync(int windowSize = DefaultWindowSize, int maxSlewMs = DefaultMaxSlewMs)
     {
@@ -66,6 +70,7 @@ public sealed class ClockSync
         RoundTripTimeMs = 0;
         Offset = 0;
         AcceptedSamples = 0;
+        LastRoundTripTimeMs = 0;
     }
 
     /// <summary>
@@ -87,6 +92,7 @@ public sealed class ClockSync
 
         _lastSendTime = serverSendTime;
         AcceptedSamples++;
+        LastRoundTripTimeMs = rtt;
 
         var sample = new Sample(rtt, unchecked((int)(receiveTime - (uint)(rtt / 2) - clientTime)));
 

@@ -178,6 +178,7 @@ public class ACUdpServer : BackgroundService
                         car.Ping = clockSync.Ping;
                         car.TimeOffset = clockSync.Offset;
                         car.LastPongTime = currentTime;
+                        car.OnPingSampled(clockSync.LastRoundTripTimeMs);
                     }
                 }
                 else if (_configuration.Extra.EnableUdpClientMessages && packetId == ACServerProtocol.Extended)

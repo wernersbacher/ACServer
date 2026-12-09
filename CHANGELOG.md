@@ -3,6 +3,19 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- Fix: connection ghosting (v1.1.0) never ran, its evaluation was skipped from the start by an overflow; it now works as
+  described, including the disconnect after more than 5 ghost phases per session
+- ACPitwall bridge: session commands `next_session`, `restart_session` and `set_session` (field `sessionIndex`) on the
+  command channel, so race control can drive the sessions from ACPitwall
+- New server event `connection_quality` for ACPitwall's Steward: every 10 s per driver (and when a ghost phase starts
+  or ends) the ping, its maximum and jitter, the clock offset, the position update rate, stale updates, the longest gap
+  between updates and the ghost phases of the session
+- New server event `incident` for ACPitwall's Steward: a clip of the movement of the cars involved in a collision, from
+  5 s before to 2 s after it (pile-ups and the reports of both clients merge into one incident), from a fixed-size ring
+  buffer of the last 5 s of position updates per car that only records while ACPitwall asks for incidents
+
 ## v1.1.0 (2026-12-08)
 
 - New option `Mode` (`Race` by default, or `Freeroam`): in Race mode every car on track is sent at the full update rate,

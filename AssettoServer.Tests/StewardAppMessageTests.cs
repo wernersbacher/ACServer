@@ -281,6 +281,10 @@ public class StewardAppMessageCommandTests
         public bool SetCollisions(int carId, ulong guid, bool enabled) => false;
         public Task<bool> KickAsync(int carId, ulong guid, string? reason) => Task.FromResult(false);
         public Task<bool> BanAsync(int carId, ulong guid, string? reason) => Task.FromResult(false);
+        public int SessionCount => 1;
+        public StewardSessionChange NextSession() => StewardSessionChange.Blocked;
+        public StewardSessionChange RestartSession() => StewardSessionChange.Blocked;
+        public StewardSessionChange SetSession(int sessionIndex) => StewardSessionChange.Blocked;
         public bool AppMessagesSupported => Supported;
 
         public StewardAppSendResult Result { get; set; } = StewardAppSendResult.Sent;

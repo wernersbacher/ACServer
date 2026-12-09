@@ -83,6 +83,16 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
         return true;
     }
 
+    public int SessionCount => _configuration.Sessions.Count;
+
+    public StewardSessionChange NextSession() => _sessionManager.TryNextSession();
+
+    public StewardSessionChange RestartSession() =>
+        _sessionManager.RestartSession() ? StewardSessionChange.Changed : StewardSessionChange.Blocked;
+
+    public StewardSessionChange SetSession(int sessionIndex) =>
+        _sessionManager.TrySetSession(sessionIndex) ? StewardSessionChange.Changed : StewardSessionChange.Blocked;
+
     public bool AppMessagesSupported => _appMessages is { Enabled: true };
 
     public StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) =>

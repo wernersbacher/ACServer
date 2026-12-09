@@ -63,6 +63,10 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     public event EventHandlerIn<EntryCar, PositionUpdateIn>? PositionUpdateReceived;
     /// <summary>Fires after an accepted position update was applied to <see cref="Status"/> (ACPitwall's position checks, <see cref="ServerStewardPositionMonitor"/>).</summary>
     internal event Action<EntryCar>? PositionUpdateApplied;
+    /// <summary>Fires when a position update was dropped as stale (ACPitwall's connection quality, <see cref="ServerStewardConnectionQualityMonitor"/>).</summary>
+    internal event Action<EntryCar>? PositionUpdateRejected;
+    /// <summary>Fires after an accepted ping sample updated <see cref="Ping"/> and <see cref="TimeOffset"/>, with its round trip time (<see cref="ServerStewardConnectionQualityMonitor"/>).</summary>
+    internal event Action<EntryCar, int>? PingSampled;
         
     /// <summary>
     /// Fires when the state of this car is reset, usually when a new player connects.
@@ -198,6 +202,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         SetCollisionsDisabled(CollisionDisableReason.Steward, false);
     }
 
+    internal void OnPingSampled(int roundTripTimeMs) => PingSampled?.Invoke(this, roundTripTimeMs);
+
     internal void SetActive()
     {
         LastActiveTime = _sessionManager.ServerTimeMilliseconds;
@@ -219,6 +225,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
                 _configuration.Extra.Network.RejectOutOfOrderUpdates))
         {
             RejectedPositionUpdatesCounter.Inc();
+            PositionUpdateRejected?.Invoke(this);
             return;
         }
 

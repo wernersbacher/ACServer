@@ -23,7 +23,7 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public int? SplitIndex { get; init; }
     public long? SplitTimeMs { get; init; }
     public int? Cuts { get; init; }
-    /// <summary>car_reset and pit_teleport: why (<see cref="StewardEventReasons"/>).</summary>
+    /// <summary>car_reset and pit_teleport: why (<see cref="StewardEventReasons"/>); connection_quality: what caused the report (period, ghost_started, ghost_ended).</summary>
     public string? Reason { get; init; }
     /// <summary>collision: the other car (null: the environment) and the relative speed.</summary>
     public int? OtherCarId { get; init; }
@@ -51,6 +51,31 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public string? Landing { get; init; }
     /// <summary>app_message: the message of the driver's Steward app (printable ASCII, opaque to AssettoServer).</summary>
     public string? Payload { get; init; }
+    /// <summary>connection_quality (<see cref="StewardConnectionQualityTracker"/>, Reason says why it was sent): the length of the interval.</summary>
+    public long? IntervalMs { get; init; }
+    /// <summary>connection_quality: the smoothed ping now (median of the recent samples), the ping samples in the interval, their highest round trip time and the mean change between consecutive samples.</summary>
+    public int? PingMs { get; init; }
+    public int? PingSamples { get; init; }
+    public int? PingMaxMs { get; init; }
+    public double? JitterMs { get; init; }
+    /// <summary>connection_quality: the clock offset now (server minus client time) and how much it changed since the previous report.</summary>
+    public int? ClockOffsetMs { get; init; }
+    public int? ClockOffsetChangeMs { get; init; }
+    /// <summary>connection_quality: accepted position updates per second, updates dropped as stale and the longest time without an update in the interval.</summary>
+    public double? UpdatesPerSec { get; init; }
+    public int? StaleUpdates { get; init; }
+    public long? GapMaxMs { get; init; }
+    /// <summary>connection_quality: the ghost phases of the driver in the session, their total length and whether one runs now (absent: connection ghosting is off).</summary>
+    public int? GhostPhases { get; init; }
+    public long? GhostMs { get; init; }
+    public bool? Ghosted { get; init; }
+    /// <summary>incident: the clip window (ms relative to <see cref="ServerTimeMs"/>, the first collision).</summary>
+    public long? FromMs { get; init; }
+    public long? ToMs { get; init; }
+    /// <summary>incident: the collisions (<see cref="StewardIncidentContacts"/>).</summary>
+    public StewardIncidentContacts? Contacts { get; init; }
+    /// <summary>incident: the involved cars and their movement (<see cref="StewardIncidentCar"/>).</summary>
+    public IReadOnlyList<StewardIncidentCar>? Cars { get; init; }
 
     public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
 
@@ -61,13 +86,14 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public StewardEvent Sanitized()
     {
         if (Finite(SpeedKmh) && Finite(X) && Finite(Y) && Finite(Z) && Finite(Detection) && Finite(GapMs) && Finite(Spline) &&
-            Finite(ToX) && Finite(ToY) && Finite(ToZ) && Finite(SpeedAfterKmh))
+            Finite(ToX) && Finite(ToY) && Finite(ToZ) && Finite(SpeedAfterKmh) && Finite(JitterMs) && Finite(UpdatesPerSec))
             return this;
 
         return this with
         {
             SpeedKmh = OrNull(SpeedKmh), X = OrNull(X), Y = OrNull(Y), Z = OrNull(Z), Detection = OrNull(Detection), GapMs = OrNull(GapMs),
-            Spline = OrNull(Spline), ToX = OrNull(ToX), ToY = OrNull(ToY), ToZ = OrNull(ToZ), SpeedAfterKmh = OrNull(SpeedAfterKmh)
+            Spline = OrNull(Spline), ToX = OrNull(ToX), ToY = OrNull(ToY), ToZ = OrNull(ToZ), SpeedAfterKmh = OrNull(SpeedAfterKmh),
+            JitterMs = OrNull(JitterMs), UpdatesPerSec = OrNull(UpdatesPerSec)
         };
     }
 
@@ -92,9 +118,13 @@ internal static class StewardEventKinds
     public const string WrongWay = "wrong_way";
     /// <summary>A car moved between two position updates far more than it can have driven.</summary>
     public const string Jump = "jump";
+    /// <summary>The connection quality of a driver, periodically (<see cref="StewardConnectionQualityTracker"/>).</summary>
+    public const string ConnectionQuality = "connection_quality";
+    /// <summary>A short clip of the movement of the cars involved in a collision (<see cref="StewardIncidentRecorder"/>).</summary>
+    public const string Incident = "incident";
 
     /// <summary>What this build reports, sent with every poll (eventCapabilities) so ACPitwall asks only for these.</summary>
-    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision, DrsCrossing, WrongWay, Jump];
+    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision, DrsCrossing, WrongWay, Jump, ConnectionQuality, Incident];
 
     /// <summary>
     /// app_message: a message of the driver's Steward app (StewardAppMessages). Offered only while the app messages are
@@ -128,12 +158,14 @@ internal static class StewardEventReasons
 /// <summary>
 /// The events waiting for <see cref="StewardEventStream"/>. Adding never blocks and never fails: an event of a kind
 /// ACPitwall did not ask for is dropped silently, and when the queue is full the oldest event is dropped and counted
-/// (handed to ACPitwall with the next batch). Non-finite numbers are left out of every event (<see cref="StewardEvent.Sanitized"/>).
+/// (handed to ACPitwall with the next batch); likewise the oldest incident when <see cref="MaxQueuedIncidents"/> wait. Non-finite numbers are left out of every event (<see cref="StewardEvent.Sanitized"/>).
 /// Safe for concurrent use; the game loop only ever calls <see cref="Add"/>.
 /// </summary>
 internal sealed class StewardEventQueue
 {
     internal const int DefaultCapacity = 1024;
+    /// <summary>At most this many incident events wait (each up to a few hundred KB); with one more the oldest incident is dropped and counted.</summary>
+    internal const int MaxQueuedIncidents = 16;
 
     private readonly Lock _lock = new();
     private readonly Queue<StewardEvent> _events = new();
@@ -141,6 +173,7 @@ internal sealed class StewardEventQueue
     private volatile HashSet<string> _wanted = new(StringComparer.Ordinal);
     private TaskCompletionSource _signal = NewSignal();
     private int _dropped;
+    private int _incidents;
     private int _wantedVersion;
     private volatile bool _stopped;
 
@@ -186,6 +219,7 @@ internal sealed class StewardEventQueue
             _events.Clear();
             foreach (var evt in kept)
                 _events.Enqueue(evt);
+            _incidents = kept.Count(IsIncident);
         }
     }
 
@@ -199,12 +233,17 @@ internal sealed class StewardEventQueue
         TaskCompletionSource signal;
         lock (_lock)
         {
+            if (IsIncident(evt) && _incidents >= MaxQueuedIncidents)
+                DropOldestIncident();
             if (_events.Count >= _capacity)
             {
-                _events.Dequeue();
+                if (IsIncident(_events.Dequeue()))
+                    _incidents--;
                 _dropped++;
             }
             _events.Enqueue(evt);
+            if (IsIncident(evt))
+                _incidents++;
             signal = _signal;
         }
         signal.TrySetResult();
@@ -241,7 +280,11 @@ internal sealed class StewardEventQueue
             var count = Math.Min(max, _events.Count);
             var events = new StewardEvent[count];
             for (var i = 0; i < count; i++)
+            {
                 events[i] = _events.Dequeue();
+                if (IsIncident(events[i]))
+                    _incidents--;
+            }
             var dropped = _dropped;
             _dropped = 0;
             return (events, dropped);
@@ -264,6 +307,30 @@ internal sealed class StewardEventQueue
             Interlocked.Increment(ref _wantedVersion);
             _events.Clear();
             _dropped = 0;
+            _incidents = 0;
+        }
+    }
+
+    private static bool IsIncident(StewardEvent evt) => evt.Kind == StewardEventKinds.Incident;
+
+    /// <summary>Drops the oldest queued incident event and counts it. Must be called with the lock held.</summary>
+    private void DropOldestIncident()
+    {
+        var dropped = false;
+        for (var n = _events.Count; n > 0; n--)
+        {
+            var evt = _events.Dequeue();
+            if (!dropped && IsIncident(evt))
+            {
+                dropped = true;
+                continue;
+            }
+            _events.Enqueue(evt);
+        }
+        if (dropped)
+        {
+            _incidents--;
+            _dropped++;
         }
     }
 }

@@ -379,6 +379,22 @@ public class SessionManager : BackgroundLifecycleService
         }
     }
 
+    /// <summary>
+    /// SetSession for ACPitwall's set_session: refused, like <see cref="RestartSession"/> and <see cref="NextSession"/>, while a
+    /// client is loading or the session result is being finalized.
+    /// </summary>
+    internal bool TrySetSession(int sessionId)
+    {
+        lock (_sessionLock)
+        {
+            if (sessionId < 0 || sessionId >= _configuration.Sessions.Count || IsClientLoading || _stewardFinalization != null)
+                return false;
+
+            SetSessionCore(sessionId);
+            return true;
+        }
+    }
+
     internal bool UpdateSessionConfiguration(SetSessionInfo change)
     {
         lock (_sessionLock)
@@ -491,6 +507,24 @@ public class SessionManager : BackgroundLifecycleService
         }
     }
 
+    /// <summary>
+    /// NextSession for ACPitwall's next_session, telling a refused change (a client loading, the session result being
+    /// finalized) from the last session without LOOP_MODE. Unlike /next_session it never stops the server: on the last
+    /// session it changes nothing (<see cref="StewardSessionChange.NoNextSession"/>), so a remote click cannot end the run.
+    /// </summary>
+    internal StewardSessionChange TryNextSession()
+    {
+        lock (_sessionLock)
+        {
+            if (IsClientLoading || _stewardFinalization != null)
+                return StewardSessionChange.Blocked;
+            if (NextSessionTarget(allowReversedGrid: true) is null)
+                return StewardSessionChange.NoNextSession;
+
+            return AdvanceSession() ? StewardSessionChange.Changed : StewardSessionChange.Blocked;
+        }
+    }
+
     internal void ApplySessionVote(SessionState? session, VoteType voteType)
     {
         lock (_sessionLock)
@@ -510,12 +544,7 @@ public class SessionManager : BackgroundLifecycleService
         if (IsClientLoading || _stewardFinalization != null)
             return false;
 
-        // A managed heat always uses the same durably published classification as ACPitwall.
-        bool canReverse = _stewardBridge?.IsEnabled != true ||
-            (CurrentSession is { StewardPreapplied: true } && _resultFilename != null);
-        var target = GetNextSession(_configuration.Sessions.Count, CurrentSession,
-            allowReversedGrid && canReverse && _configuration.Server.InvertedGridPositions != 0, _configuration.Server.Loop);
-        if (target is not { } next)
+        if (NextSessionTarget(allowReversedGrid) is not { } next)
         {
             AnnounceFinishedSession();
             Log.Information("Set LOOP_MODE=1 in the server_cfg.ini to loop sessions");
@@ -525,6 +554,15 @@ public class SessionManager : BackgroundLifecycleService
 
         SetSessionCore(next.Index, next.ReverseGrid);
         return true;
+    }
+
+    private (int Index, bool ReverseGrid)? NextSessionTarget(bool allowReversedGrid)
+    {
+        // A managed heat always uses the same durably published classification as ACPitwall.
+        bool canReverse = _stewardBridge?.IsEnabled != true ||
+            (CurrentSession is { StewardPreapplied: true } && _resultFilename != null);
+        return GetNextSession(_configuration.Sessions.Count, CurrentSession,
+            allowReversedGrid && canReverse && _configuration.Server.InvertedGridPositions != 0, _configuration.Server.Loop);
     }
 
     internal static (int Index, bool ReverseGrid)? GetNextSession(int sessionCount, SessionState? current, bool reverseGrid, bool loop)

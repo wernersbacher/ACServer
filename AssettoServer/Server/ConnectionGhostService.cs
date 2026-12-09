@@ -60,7 +60,9 @@ public class ConnectionGhostService : IHostedService
     private float[] _deltasScratch = [];
     private readonly Dictionary<ulong, int> _eventsByGuid = new();
     private int _sessionChanged;
-    private long _lastEvaluation = long.MinValue;
+    // Not long.MinValue: now - long.MinValue overflows to a negative number, and the evaluation would never run.
+    private long _lastEvaluation = NeverEvaluated;
+    internal const long NeverEvaluated = long.MinValue / 2;
 
     public event EventHandler<ConnectionGhostService, ConnectionGhostEventArgs>? GhostStarted;
     public event EventHandler<ConnectionGhostService, ConnectionGhostEventArgs>? GhostEnded;
@@ -148,11 +150,18 @@ public class ConnectionGhostService : IHostedService
         Volatile.Write(ref _sessionChanged, 1);
     }
 
+    /// <summary>True (and remembers now) when at least <see cref="EvaluationIntervalMs"/> passed since the last evaluation.</summary>
+    internal static bool IsEvaluationDue(long now, ref long lastEvaluation)
+    {
+        if (now - lastEvaluation < EvaluationIntervalMs) return false;
+        lastEvaluation = now;
+        return true;
+    }
+
     private void OnUpdate(ACServer sender, EventArgs args)
     {
         long now = _sessionManager.ServerTimeMilliseconds;
-        if (now - _lastEvaluation < EvaluationIntervalMs) return;
-        _lastEvaluation = now;
+        if (!IsEvaluationDue(now, ref _lastEvaluation)) return;
 
         if (Interlocked.Exchange(ref _sessionChanged, 0) == 1)
         {
