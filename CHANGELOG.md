@@ -15,6 +15,7 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 - Session finalization retries transient ACPitwall failures for up to 45 seconds before publishing unadjusted results.
 - `ReplayPlugin` can save archives in a configurable `OutputDirectory` and optionally keep only the newest `MaxSavedReplays` archives. Existing installations still save to the working directory by default.
 - `ReportPlugin` removes expired report clips and audit logs at startup and hourly. `ReportRetentionDays` defaults to 30 days and can be set to zero to keep all reports.
+- `ReplayPlugin` reclaims abandoned replay buffers at startup while keeping buffers owned by live processes. Legacy buffers without a lease are eligible after an hour of inactivity.
 
 ## v1.4.0 (2026-12-10)
 

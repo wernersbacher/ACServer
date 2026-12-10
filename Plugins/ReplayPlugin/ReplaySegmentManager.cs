@@ -11,7 +11,9 @@ namespace ReplayPlugin;
 
 public class ReplaySegmentManager
 {
-    private static readonly string SegmentPath = Path.Join(ConfigurationLocations.CacheDirectory, "replay", Guid.NewGuid().ToString());
+    // Keep ownership until process exit, including while the replay writer is shutting down.
+    private static readonly Lazy<ReplayBufferDirectory> Buffer = new(() =>
+        new ReplayBufferDirectory(Path.Join(ConfigurationLocations.CacheDirectory, "replay")));
     
     private readonly ReplayConfiguration _configuration;
     private readonly SessionManager _sessionManager;
@@ -31,7 +33,6 @@ public class ReplaySegmentManager
         _configuration = configuration;
         _metadata = metadata;
 
-        Directory.CreateDirectory(SegmentPath);
         AddSegment();
     }
 
@@ -77,7 +78,7 @@ public class ReplaySegmentManager
         segmentSize = Math.Clamp(segmentSize, _configuration.MinSegmentSizeBytes, _configuration.MaxSegmentSizeBytes);
         Log.Debug("Target replay segment size: {Size}", segmentSize.Bytes());
         
-        var newSegment = new ReplaySegment(Path.Join(SegmentPath, $"{Guid.NewGuid()}.rs1"), segmentSize);
+        var newSegment = new ReplaySegment(Path.Join(Buffer.Value.DirectoryPath, $"{Guid.NewGuid()}.rs1"), segmentSize);
         var newSegmentLock = newSegment.CreateAccessor();
         CurrentSegment = newSegment;
         _currentSegmentAccessor?.Dispose();
