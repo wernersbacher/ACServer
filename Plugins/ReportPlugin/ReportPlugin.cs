@@ -1,5 +1,6 @@
 ﻿using System.Collections.Concurrent;
 using System.Drawing;
+using System.Text.Json;
 using AssettoServer.Commands;
 using AssettoServer.Network.Tcp;
 using AssettoServer.Server;
@@ -12,8 +13,11 @@ using Serilog;
 
 namespace ReportPlugin;
 
-public class ReportPlugin : IHostedService
+public class ReportPlugin : BackgroundService
 {
+    private const string ReportsDirectory = "reports";
+    private static readonly JsonSerializerOptions AuditJsonOptions = new() { WriteIndented = true };
+
     internal Guid Key { get; }
     
     private readonly ReportConfiguration _configuration;
@@ -23,8 +27,10 @@ public class ReportPlugin : IHostedService
     private readonly CSPServerExtraOptions _cspServerExtraOptions;
     private readonly GeoParamsManager _geoParamsManager;
     private readonly ACServerConfiguration _serverConfiguration;
-    private readonly Dictionary<ACTcpClient, Replay> _reports = new();
+    private readonly ConcurrentDictionary<ACTcpClient, Replay> _reports = new();
     private readonly ConcurrentQueue<AuditEvent> _events = new();
+    private readonly Lock _reportFilesLock = new();
+    private readonly Dictionary<Guid, int> _reportsInUse = new();
 
     public ReportPlugin(
         ReportConfiguration configuration,
@@ -55,7 +61,7 @@ public class ReportPlugin : IHostedService
         }
         
         Key = Guid.NewGuid();
-        Directory.CreateDirectory("reports");
+        Directory.CreateDirectory(ReportsDirectory);
     }
 
     private void OnClientFirstUpdateSent(ACTcpClient sender, EventArgs args)
@@ -80,7 +86,7 @@ public class ReportPlugin : IHostedService
             _events.Enqueue(auditEvent);
             DeleteOldEvents();
 
-            _reports.Remove(sender);
+            _reports.TryRemove(sender, out _);
         }
         catch (Exception ex)
         {
@@ -117,18 +123,62 @@ public class ReportPlugin : IHostedService
         }
     }
 
-    internal AuditLog GetAuditLog(DateTime timestamp)
+    private AuditLog GetAuditLog(DateTime timestamp)
     {
         DeleteOldEvents();
         var entryList = _entryCarManager.EntryCars.Select(car => new AuditClient(car));
         return new AuditLog(timestamp, entryList, _events.ToList());
     }
 
-    internal async Task SubmitReport(ACTcpClient client, Replay replay, string reason)
+    internal async Task<Replay> StoreReplayAsync(Stream body, DateTime timestamp, CancellationToken cancellationToken)
     {
-        if (_webhook == null)
-            return;
-        
+        var id = Guid.NewGuid();
+        lock (_reportFilesLock)
+            _reportsInUse.Add(id, 1);
+
+        try
+        {
+            await using (var file = File.Create(ReportPath(id, ".zip")))
+                await body.CopyToAsync(file, cancellationToken);
+
+            var auditLog = GetAuditLog(timestamp);
+            await File.WriteAllTextAsync(ReportPath(id, ".json"), JsonSerializer.Serialize(auditLog, AuditJsonOptions), cancellationToken);
+            return new Replay(id, auditLog);
+        }
+        finally
+        {
+            ReleaseReportFiles(id);
+        }
+    }
+
+    internal async Task<bool> SubmitReport(ACTcpClient client, Replay replay, string reason)
+    {
+        var zip = new FileInfo(ReportPath(replay.Guid, ".zip"));
+        var json = new FileInfo(ReportPath(replay.Guid, ".json"));
+        lock (_reportFilesLock)
+        {
+            if (!zip.Exists || !json.Exists)
+                return false;
+
+            _reportsInUse[replay.Guid] = _reportsInUse.GetValueOrDefault(replay.Guid) + 1;
+        }
+
+        try
+        {
+            client.Logger.Information("Report received from {ClientName} ({SessionId}), ID: {Id}, Reason: {Reason}",
+                client.Name, client.SessionId, replay.Guid, reason);
+            if (_webhook != null)
+                await SendToDiscordAsync(_webhook, client, replay, reason, zip, json);
+            return true;
+        }
+        finally
+        {
+            ReleaseReportFiles(replay.Guid);
+        }
+    }
+
+    private Task SendToDiscordAsync(DiscordWebhook webhook, ACTcpClient client, Replay replay, string reason, FileInfo zip, FileInfo json)
+    {
         var msg = new DiscordMessage
         {
             Username = _serverNameTruncated,
@@ -154,7 +204,60 @@ public class ReportPlugin : IHostedService
             AllowedMentions = new AllowedMentions()
         };
 
-        await _webhook.SendAsync(msg, new FileInfo(Path.Join("reports", $"{replay.Guid}.zip")), new FileInfo(Path.Join("reports", $"{replay.Guid}.json")));
+        return webhook.SendAsync(msg, zip, json);
+    }
+
+    private static string ReportPath(Guid id, string extension) => Path.Join(ReportsDirectory, $"{id}{extension}");
+
+    private void ReleaseReportFiles(Guid id)
+    {
+        lock (_reportFilesLock)
+        {
+            if (_reportsInUse[id] == 1)
+                _reportsInUse.Remove(id);
+            else
+                _reportsInUse[id]--;
+        }
+    }
+
+    private void DeleteExpiredReports(DateTime now)
+    {
+        try
+        {
+            var reportFiles = new DirectoryInfo(ReportsDirectory).EnumerateFiles("*",
+                new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint });
+            var reports = reportFiles.Where(file => file.Extension is ".zip" or ".json")
+                .GroupBy(file => Path.GetFileNameWithoutExtension(file.Name));
+
+            foreach (var report in reports)
+            {
+                if (!Guid.TryParseExact(report.Key, "D", out var id))
+                    continue;
+
+                lock (_reportFilesLock)
+                {
+                    if (_reportsInUse.ContainsKey(id) || report.Any(file =>
+                            (now - File.GetLastWriteTimeUtc(file.FullName)).TotalDays < _configuration.ReportRetentionDays))
+                        continue;
+
+                    foreach (var file in report)
+                    {
+                        try
+                        {
+                            file.Delete();
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            Log.Warning(ex, "Could not delete old report file {Path}", file.FullName);
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(ex, "Could not scan report files in {Directory}", ReportsDirectory);
+        }
     }
     
     public Replay? GetLastReplay(ACTcpClient client)
@@ -165,7 +268,7 @@ public class ReportPlugin : IHostedService
 
     public void SetLastReplay(ACTcpClient client, Replay replay) => _reports[client] = replay;
     
-    public Task StartAsync(CancellationToken cancellationToken)
+    public override Task StartAsync(CancellationToken cancellationToken)
     {
         // Can't do this in constructor because geo params won't be initialized yet
         var extraOptions = $"""
@@ -175,8 +278,18 @@ public class ReportPlugin : IHostedService
                             """;
         _cspServerExtraOptions.ExtraOptions += extraOptions;
         
-        return Task.CompletedTask;
+        return base.StartAsync(cancellationToken);
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (_configuration.ReportRetentionDays == 0)
+            return;
+
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+        do
+        {
+            DeleteExpiredReports(DateTime.UtcNow);
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
 }

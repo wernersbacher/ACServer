@@ -28,9 +28,12 @@ public class ReportCommandModule : ACModuleBase
         }
         else
         {
-            Client!.Logger.Information("Report received from {ClientName} ({SessionId}), ID: {Id}, Reason: {Reason}",
-                Client.Name, Client.SessionId, report.Guid, reason);
-            await _plugin.SubmitReport(Client, report, reason);
+            if (!await _plugin.SubmitReport(Client!, report, reason))
+            {
+                Reply("Your last replay has expired. Press Ctrl+Shift+S to send a new replay.");
+                return;
+            }
+
             Reply("Your report has been submitted.");
             report.Submitted = true;
         }

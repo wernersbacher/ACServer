@@ -1,5 +1,4 @@
 ﻿using System.Net;
-using System.Text.Json;
 using AssettoServer.Server;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -11,10 +10,6 @@ public class ReportController : ControllerBase
 {
     private readonly ReportPlugin _plugin;
     private readonly EntryCarManager _entryCarManager;
-    private readonly JsonSerializerOptions _jsonSerializerOptions = new()
-    {
-        WriteIndented = true,
-    };
 
     public ReportController(ReportPlugin plugin, EntryCarManager entryCarManager)
     {
@@ -40,22 +35,10 @@ public class ReportController : ControllerBase
             return StatusCode(StatusCodes.Status429TooManyRequests);
         }
         
-        var ts = DateTime.UtcNow;
-
-        var guid = Guid.NewGuid();
-        await using (var file = System.IO.File.Create(Path.Join("reports", $"{guid}.zip")))
-        {
-            await Request.Body.CopyToAsync(file);
-        }
-
-        var auditLog = _plugin.GetAuditLog(ts);
-        var serialized = JsonSerializer.Serialize(auditLog, _jsonSerializerOptions);
-        await System.IO.File.WriteAllTextAsync(Path.Join("reports", $"{guid}.json"), serialized);
-
-        var report = new Replay(guid, auditLog);
+        var report = await _plugin.StoreReplayAsync(Request.Body, DateTime.UtcNow, HttpContext.RequestAborted);
         _plugin.SetLastReplay(reporterClient, report);
 
-        reporterClient.Logger.Information("Replay received from {ClientName} ({SessionId}), ID: {Id}", reporterClient.Name, reporterClient.SessionId, guid);
+        reporterClient.Logger.Information("Replay received from {ClientName} ({SessionId}), ID: {Id}", reporterClient.Name, reporterClient.SessionId, report.Guid);
         reporterClient.SendChatMessage("Replay received.\nUse /report <reason> to submit this replay to moderators.");
         
         return Ok();
