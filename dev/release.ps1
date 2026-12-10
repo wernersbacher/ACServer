@@ -6,27 +6,29 @@
 .DESCRIPTION
 
     1. checks: on master, no uncommitted changes to tracked files, not behind origin/master, Docker running, gh token
-       of wernersbacher with the package scopes (not in -DryRun)
+       of wernersbacher with the scope write:packages (not in -DryRun)
     2. tests: dotnet test of AssettoServer.Tests (Release), also in -DryRun, including the startup smoke test
        (ServerStartupSmokeTests); a failing test stops the release before anything is committed, tagged or built.
        The tests run on the working tree, with -DryRun including its uncommitted changes
     3. version: the newest v* tag bumped by -Bump (the first release is v1.0.0), or -Version. Only tags vX.Y.Z of
-       this repository count; keep upstream's tags out of the clone (git config remote.upstream.tagOpt --no-tags)
+       this repository count; keep upstream's tags out of the clone (git config remote.upstream.tagOpt --no-tags).
+       The major version is the compatibility promise to consumers of the image, which pin only the major tag (:v1): a release
+       whose Steward bridge protocol differs from the previous release's must raise the major version
     4. CHANGELOG.md: the "## Unreleased" section becomes "## vX.Y.Z (date)" and is committed ("Release vX.Y.Z")
     5. annotated tag vX.Y.Z
     6. builds docker/acpitwall/Dockerfile from a clean checkout of the tag (git worktree), so uncommitted changes never
        end up in it; the version goes to MinVer explicitly (VERSION), the commit into the OCI labels (REVISION), the
        Steward bridge protocol is read from StewardAdjudicationBridge.cs (PROTOCOL);
-       tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z and :latest
-    7. pushes the image, then master and the tag atomically to origin
-    8. deletes old release images in the registry, keeping the newest -Keep
-    9. with -Pin: writes vX.Y.Z into <consumer checkout>/<version pin file> (not committed)
+       tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z, the floating major tag :vX and :latest
+    7. pushes the image tags, then master and the tag atomically to origin
+    8. with -Pin: writes the major tag vX into <consumer checkout>/<version pin file> (not
+       committed)
 
 
-    The gh token needs the scopes write:packages and delete:packages, once (gh auth refresh only works on the active
-    account):
+
+    The gh token needs the scope write:packages, once (gh auth refresh only works on the active account):
         gh auth switch --hostname github.com --user wernersbacher
-        gh auth refresh --hostname github.com --scopes write:packages,delete:packages
+        gh auth refresh --hostname github.com --scopes write:packages
 
 .PARAMETER Bump
     Which part of the version to raise: patch (default), minor or major.
@@ -34,27 +36,23 @@
 .PARAMETER Version
     Exact version instead of -Bump, e.g. v1.2.0.
 
-.PARAMETER Keep
-    How many release images stay in the registry (default 3).
-
 .PARAMETER Pin
-    Path to an consumer checkout: after the release its <version pin file> is set to the new
-    version (commit it there yourself).
+    Path to an consumer checkout: after the release its <version pin file> is set to the major
+    tag of the new version, e.g. v2 (commit it there yourself). Only needed after a major release.
 
 .PARAMETER DryRun
-    Only run the tests, show the version and build the image from HEAD locally (tagged :vX.Y.Z and :latest); no
-    commit, tag, push or pin. Tracked files may have uncommitted changes: the tests see them, the image does not.
+    Only run the tests, show the version and build the image from HEAD locally (tagged :vX.Y.Z, :vX and :latest);
+    no commit, tag, push or pin. Tracked files may have uncommitted changes: the tests see them, the image does not.
 
 .EXAMPLE
     ./dev/release.ps1 -DryRun                                     # local build of the next version
+    ./dev/release.ps1                                             # v1.0.0 -> v1.0.1, consumers get it through :v1
     ./dev/release.ps1 -Bump minor                                 # v1.0.1 -> v1.1.0
 #>
 param(
     [ValidateSet('patch', 'minor', 'major')]
     [string]$Bump = 'patch',
     [string]$Version,
-    [ValidateRange(1, 50)]
-    [int]$Keep = 3,
     [string]$Pin,
     [switch]$DryRun
 )
@@ -63,7 +61,6 @@ $ErrorActionPreference = 'Stop'
 $GitHubUser = 'wernersbacher'
 $Branch = 'master'
 $Image = 'ghcr.io/wernersbacher/acpitwall-assettoserver'
-$Package = 'acpitwall-assettoserver'
 $Platform = 'linux/amd64'
 $Dockerfile = 'docker/acpitwall/Dockerfile'
 $FirstVersion = 'v1.0.0'
@@ -81,10 +78,21 @@ function Invoke-Native {
 
 function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 
+# release tags vX.Y.Z of this repository, newest first
+function Get-ReleaseTags {
+    @(git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Sort-Object { [version]$_.Substring(1) } -Descending)
+}
+
+function Get-Protocol([string]$Source) {
+    $match = [regex]::Match($Source, 'const string Protocol = "(\d+)"')
+    if (-not $match.Success) { throw 'Cannot find the Steward bridge protocol in StewardAdjudicationBridge.cs.' }
+    return $match.Groups[1].Value
+}
+
 function Get-NextVersion {
-    $tags = @(git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+    $tags = @(Get-ReleaseTags)
     if ($tags.Count -eq 0) { return $FirstVersion }
-    $newest = $tags | Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+    $newest = $tags[0]
     $v = [version]$newest.Substring(1)
     if ($v.Major -lt 1) {
         throw "The newest tag is $newest, an upstream tag: delete upstream's tags from this clone (git tag -d) and set git config remote.upstream.tagOpt --no-tags."
@@ -122,10 +130,8 @@ if (-not $DryRun) {
     if (-not $token) { throw "No gh token for $GitHubUser (gh auth login)." }
     $response = Invoke-WebRequest -Uri 'https://api.github.com/user' -Headers @{ Authorization = "Bearer $token" } -UseBasicParsing
     $scopes = "$($response.Headers['X-OAuth-Scopes'])"
-    foreach ($scope in 'write:packages', 'delete:packages') {
-        if ($scopes -notmatch [regex]::Escape($scope)) {
-            throw "The gh token of $GitHubUser lacks the scope $scope. Once: gh auth switch --hostname github.com --user $GitHubUser, then gh auth refresh --hostname github.com --scopes write:packages,delete:packages, then switch back"
-        }
+    if ($scopes -notmatch [regex]::Escape('write:packages')) {
+        throw "The gh token of $GitHubUser lacks the scope write:packages. Once: gh auth switch --hostname github.com --user $GitHubUser, then gh auth refresh --hostname github.com --scopes write:packages, then switch back"
     }
 }
 
@@ -136,10 +142,8 @@ if ($Pin) {
 }
 
 # Steward bridge protocol of this build, for the image label (the Dockerfile checks it against the source)
-$bridgeSource = [IO.File]::ReadAllText((Join-Path $root 'AssettoServer/Server/StewardAdjudicationBridge.cs'))
-$protocolMatch = [regex]::Match($bridgeSource, 'const string Protocol = "(\d+)"')
-if (-not $protocolMatch.Success) { throw 'Cannot find the Steward bridge protocol in StewardAdjudicationBridge.cs.' }
-$protocol = $protocolMatch.Groups[1].Value
+$bridgePath = 'AssettoServer/Server/StewardAdjudicationBridge.cs'
+$protocol = Get-Protocol ([IO.File]::ReadAllText((Join-Path $root $bridgePath)))
 
 # --- tests -------------------------------------------------------------------------------------------------------
 # before anything is committed, tagged or built; on the working tree, not the clean checkout the image is built from
@@ -155,6 +159,22 @@ if ($Version) {
 }
 if (git tag --list $Version) { throw "Tag $Version exists already." }
 
+# consumers pin only the major tag: within one major version the Steward bridge protocol must not change
+$major = $Version.Substring(1).Split('.')[0]
+$majorTag = "v$major"
+$releaseTags = @(Get-ReleaseTags)
+$previous = $releaseTags | Where-Object { $_.Substring(1).Split('.')[0] -eq $major } | Select-Object -First 1
+if ($previous) {
+    $previousProtocol = Get-Protocol ((Invoke-Native git show "${previous}:$bridgePath") -join "`n")
+    if ($previousProtocol -ne $protocol) {
+        throw "The Steward bridge protocol changes from $previousProtocol ($previous) to ${protocol}: consumers pinning :$majorTag and would get an incompatible server. Release a new major version (-Bump major)."
+    }
+}
+# :latest only moves forward, not for a release of an older major line
+$isNewest = $releaseTags.Count -eq 0 -or [version]$Version.Substring(1) -gt [version]$releaseTags[0].Substring(1)
+$imageTags = @("${Image}:$Version", "${Image}:$majorTag")
+if ($isNewest) { $imageTags += "${Image}:latest" }
+
 $changelogPath = Join-Path $root 'CHANGELOG.md'
 $changelog = [IO.File]::ReadAllText($changelogPath)
 $unreleased = [regex]::new('(?m)^## Unreleased[ \t]*(?=\r?$)')
@@ -163,7 +183,7 @@ $heading = "## $Version ($(Get-Date -Format 'yyyy-MM-dd'))"
 
 Write-Host ''
 Write-Host "Release $Version" -ForegroundColor Green
-Write-Host "  image:     ${Image}:$Version (+ latest), $Platform, Steward protocol $protocol"
+Write-Host "  image:     $($imageTags -join ', '), $Platform, Steward protocol $protocol"
 Write-Host "  changelog: '## Unreleased' becomes '$heading'"
 if ($ahead -gt 0) { Write-Host "  pushes:    $ahead local commit(s) of $Branch, plus the release" }
 if ($pinPath) { Write-Host "  pin:       $pinPath" }
@@ -197,8 +217,8 @@ try {
     $buildArgs = @('build', '--platform', $Platform, '--provenance=false', '--sbom=false',
         '-f', (Join-Path $worktree $Dockerfile),
         '--build-arg', "VERSION=$($Version.Substring(1))", '--build-arg', "REVISION=$revision",
-        '--build-arg', "PROTOCOL=$protocol",
-        '-t', "${Image}:$Version", '-t', "${Image}:latest")
+        '--build-arg', "PROTOCOL=$protocol")
+    foreach ($tag in $imageTags) { $buildArgs += @('-t', $tag) }
     if ($env:EXTRA_CA_CERT -and (Test-Path $env:EXTRA_CA_CERT)) {
         $buildArgs += @('--secret', "id=ca_cert,src=$env:EXTRA_CA_CERT")
     }
@@ -215,8 +235,8 @@ try {
     Step 'Push image'
     $token | docker login ghcr.io --username $GitHubUser --password-stdin
     if ($LASTEXITCODE -ne 0) { throw 'docker login ghcr.io failed.' }
-    Invoke-Native docker push --quiet "${Image}:$Version"
-    Invoke-Native docker push --quiet "${Image}:latest"
+    # the exact version first: the floating tags only move once it is in the registry
+    foreach ($tag in $imageTags) { Invoke-Native docker push --quiet $tag }
     $released = $true
 } catch {
     if (-not $released -and -not $DryRun) {
@@ -238,35 +258,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "The image is pushed, but git push failed. Repeat: git push --atomic --no-follow-tags origin $($refs -join ' ')"
 }
 
-# --- clean up the registry ---------------------------------------------------------------------------------------
-Step "Clean up the registry (keep $Keep releases)"
-try {
-    $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
-    $versionsUrl = "https://api.github.com/user/packages/container/$Package/versions"
-    $all = @(for ($page = 1; ; $page++) {
-        $response = Invoke-RestMethod -Uri "${versionsUrl}?per_page=100&page=$page" -Headers $headers
-        $response | Write-Output
-        if ($response.Count -lt 100) { break }
-    })
-    $releases = @($all | Where-Object { @($_.metadata.container.tags | Where-Object { $_ -cmatch $SemVer }).Count -gt 0 } |
-        Sort-Object { [datetime]$_.created_at } -Descending)
-    $delete = @($releases | Select-Object -Skip $Keep | Where-Object { 'latest' -notin $_.metadata.container.tags })
-    foreach ($v in $delete) {
-        Write-Host "  delete $($v.metadata.container.tags -join ', ')"
-        Invoke-RestMethod -Method Delete -Uri "$versionsUrl/$($v.id)" -Headers $headers | Out-Null
-    }
-    if ($delete.Count -eq 0) { Write-Host '  nothing to delete' }
-} catch {
-    Write-Host "Registry clean-up failed (the release itself is done): $_" -ForegroundColor Yellow
-}
-
 # --- pin in the consumer --------------------------------------------------------------------------------------------
 if ($pinPath) {
-    Step "Pin $Version in the consumer"
-    [IO.File]::WriteAllText($pinPath, "$Version`n")
+    Step "Pin $majorTag in the consumer"
+    [IO.File]::WriteAllText($pinPath, "$majorTag`n")
     Write-Host "  wrote $pinPath (not committed)"
 }
 
 Write-Host ''
-Write-Host "Released $Version." -ForegroundColor Green
-if ($pinPath) { Write-Host "Commit the pin in the consuming application: git -C $Pin commit -m 'Pin AssettoServer $Version' -- <version pin file>" }
+Write-Host "Released $Version (also :$majorTag$(if ($isNewest) { ', :latest' }))." -ForegroundColor Green
+if ($pinPath) { Write-Host "Commit the pin in the consuming application: git -C $Pin commit -m 'Pin AssettoServer $majorTag' -- <version pin file>" }

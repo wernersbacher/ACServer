@@ -3,6 +3,12 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- Releases also tag the image with its major version (`:v1`), which consumers may pin: within a major version every
+  release stays compatible with ACPitwall, a change of the Steward bridge protocol needs a new major version
+  (`release.ps1` refuses it otherwise).
+
 ## v1.4.0 (2026-12-10)
 
 - Faster startup: the server no longer writes the JSON schemas (`cfg/schemas`) and reference configurations
