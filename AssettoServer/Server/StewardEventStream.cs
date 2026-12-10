@@ -10,9 +10,9 @@ namespace AssettoServer.Server;
 /// <summary>
 /// Sends the server events of <see cref="StewardEventQueue"/> to ACPitwall (POST /events, docs/acpitwall-bridge.md) in
 /// batches: it waits for an event, collects for <see cref="BatchDelay"/> and sends up to <see cref="MaxBatch"/> events and
-/// at most <see cref="MaxBatchBytes"/> at once. A batch that fails (network, 5xx) is sent again after a growing pause
-/// (0.5 s doubling up to 10 s) while new events keep queueing (the queue drops the oldest when full and counts them). A
-/// protocol mismatch (409) or a refusal (401, 404, 405) stops the events for the run; a batch ACPitwall cannot read (400)
+/// at most <see cref="MaxBatchBytes"/> at once. A batch that fails (network, 401, 404, 405, 5xx) is sent again after a
+/// growing pause (0.5 s doubling up to 10 s) while new events keep queueing (the queue drops the oldest when full and
+/// counts them). A protocol mismatch (409) stops the events for the run; a batch ACPitwall cannot read (400)
 /// is dropped, a batch too large for it (413) is split and sent again. Every event lost on the way (queue full, a batch
 /// dropped, an event that cannot be written) is counted in "dropped" of the next batch that goes out. Nothing unexpected
 /// ends the sender (it would stop the host), and the game loop never waits for it.
@@ -88,10 +88,6 @@ internal sealed class StewardEventStream : BackgroundService
                             StewardAdjudicationBridge.Protocol);
                         _queue.Stop();
                         return;
-                    case StewardPollStatus.Refused:
-                        Log.Error("ACPitwall refused the server events (HTTP {Status}). Server events are off for this run", status.HttpStatus);
-                        _queue.Stop();
-                        return;
                     case StewardPollStatus.TooLarge when count > 1:
                         // the same events again in smaller batches
                         limit = Math.Max(1, count / 2);
@@ -109,6 +105,8 @@ internal sealed class StewardEventStream : BackgroundService
                         dropped = 0;
                         continue;
                     case StewardPollStatus.Failed:
+                        if (status.HttpStatus != 0)
+                            Log.Debug("ACPitwall event batch failed (HTTP {Status}); retrying in {Delay}", status.HttpStatus, retryDelay);
                         // the same batch again after a pause; meanwhile the queue keeps (and bounds) what comes
                         await _delay(retryDelay, stoppingToken);
                         retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, StewardCommandChannel.MaxRetryDelay.Ticks));

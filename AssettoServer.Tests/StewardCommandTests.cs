@@ -414,8 +414,9 @@ public class StewardCommandChannelTests
 
     [TestCase(HttpStatusCode.NoContent, (int)StewardPollStatus.Ok)]
     [TestCase(HttpStatusCode.Conflict, (int)StewardPollStatus.ProtocolMismatch)]
-    [TestCase(HttpStatusCode.Unauthorized, (int)StewardPollStatus.Refused)]
-    [TestCase(HttpStatusCode.NotFound, (int)StewardPollStatus.Refused)]
+    [TestCase(HttpStatusCode.Unauthorized, (int)StewardPollStatus.Failed)]
+    [TestCase(HttpStatusCode.NotFound, (int)StewardPollStatus.Failed)]
+    [TestCase(HttpStatusCode.MethodNotAllowed, (int)StewardPollStatus.Failed)]
     [TestCase(HttpStatusCode.BadGateway, (int)StewardPollStatus.Failed)]
     public async Task MapsTheAnswerOfAPoll(HttpStatusCode status, int expected)
     {
@@ -484,8 +485,11 @@ public class StewardCommandChannelTests
         Assert.That(polls, Is.EqualTo(1));
     }
 
-    [Test]
-    public async Task RetriesAfterAFailureAndKeepsTheResults()
+    [TestCase(null)]
+    [TestCase(HttpStatusCode.Unauthorized)]
+    [TestCase(HttpStatusCode.NotFound)]
+    [TestCase(HttpStatusCode.MethodNotAllowed)]
+    public async Task RetriesAfterAFailureAndKeepsTheResults(HttpStatusCode? failure)
     {
         var polls = new List<int>();
         var delays = new List<TimeSpan>();
@@ -500,6 +504,8 @@ public class StewardCommandChannelTests
                     return Json("""{"commands":[{"id":"a","type":"kick","carId":1,"guid":"76561198000000001"}]}""");
                 case 2:
                 case 3:
+                    if (failure is { } status)
+                        return new HttpResponseMessage(status);
                     throw new HttpRequestException("connection refused");
                 default:
                     stop.Cancel();

@@ -9,8 +9,8 @@ namespace AssettoServer.Server;
 
 /// <summary>
 /// The command channel of the ACPitwall bridge (docs/acpitwall-bridge.md): polls ACPitwall for commands, runs them one by
-/// one and hands the results in with the next poll. Runs only while the bridge is enabled. A protocol mismatch (409) or a
-/// refusal (401, 404, 405) stops the channel for the run; network errors are retried with a growing pause.
+/// one and hands the results in with the next poll. Runs only while the bridge is enabled. A protocol mismatch (409)
+/// stops the channel for the run. Network errors and HTTP refusals are retried with a growing pause.
 /// Every poll also negotiates the server events: it names the kinds this build reports and those it reports now, and an
 /// answer naming "events" sets the kinds ACPitwall wants (<see cref="StewardEventQueue.SetWanted"/>).
 /// </summary>
@@ -64,10 +64,9 @@ internal sealed class StewardCommandChannel : BackgroundService
                         Log.Error("ACPitwall refused the command channel: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Live commands are off for this run; update AssettoServer or ACPitwall so their protocols match",
                             StewardAdjudicationBridge.Protocol);
                         return;
-                    case StewardPollStatus.Refused:
-                        Log.Error("ACPitwall refused the command channel (HTTP {Status}). Live commands are off for this run", poll.HttpStatus);
-                        return;
                     case StewardPollStatus.Failed:
+                        if (poll.HttpStatus != 0)
+                            Log.Debug("ACPitwall command poll failed (HTTP {Status}); retrying in {Delay}", poll.HttpStatus, retryDelay);
                         // the results are handed in again with the next poll; ACPitwall ignores those it already has
                         await _delay(retryDelay, stoppingToken);
                         retryDelay = TimeSpan.FromTicks(Math.Min(retryDelay.Ticks * 2, MaxRetryDelay.Ticks));

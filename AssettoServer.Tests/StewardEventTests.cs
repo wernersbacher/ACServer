@@ -198,8 +198,9 @@ public class StewardEventStreamTests
 
     [TestCase(HttpStatusCode.OK, (int)StewardPollStatus.Ok)]
     [TestCase(HttpStatusCode.Conflict, (int)StewardPollStatus.ProtocolMismatch)]
-    [TestCase(HttpStatusCode.Unauthorized, (int)StewardPollStatus.Refused)]
-    [TestCase(HttpStatusCode.NotFound, (int)StewardPollStatus.Refused)]
+    [TestCase(HttpStatusCode.Unauthorized, (int)StewardPollStatus.Failed)]
+    [TestCase(HttpStatusCode.NotFound, (int)StewardPollStatus.Failed)]
+    [TestCase(HttpStatusCode.MethodNotAllowed, (int)StewardPollStatus.Failed)]
     [TestCase(HttpStatusCode.BadRequest, (int)StewardPollStatus.Rejected)]
     [TestCase(HttpStatusCode.ServiceUnavailable, (int)StewardPollStatus.Failed)]
     public async Task MapsTheAnswerToEvents(HttpStatusCode code, int expected)
@@ -251,8 +252,11 @@ public class StewardEventStreamTests
         Assert.That(batches, Is.EqualTo(new[] { StewardEventStream.MaxBatch, 5 }));
     }
 
-    [Test]
-    public async Task RetriesAFailedBatchWithAGrowingPauseAndCountsWhatTheQueueDropped()
+    [TestCase(HttpStatusCode.BadGateway)]
+    [TestCase(HttpStatusCode.Unauthorized)]
+    [TestCase(HttpStatusCode.NotFound)]
+    [TestCase(HttpStatusCode.MethodNotAllowed)]
+    public async Task RetriesAFailedBatchWithAGrowingPauseAndCountsWhatTheQueueDropped(HttpStatusCode failure)
     {
         var posts = new List<(int[] Cars, int Dropped)>();
         var delays = new List<TimeSpan>();
@@ -272,7 +276,7 @@ public class StewardEventStreamTests
                     queue.Add(Event(12));
                     throw new HttpRequestException("connection refused");
                 case 2:
-                    return new HttpResponseMessage(HttpStatusCode.BadGateway);
+                    return new HttpResponseMessage(failure);
                 case 3:
                     return new HttpResponseMessage(HttpStatusCode.NoContent);
                 default:
@@ -294,16 +298,14 @@ public class StewardEventStreamTests
         Assert.That(delays, Is.EqualTo(new[] { StewardCommandChannel.MinRetryDelay, StewardCommandChannel.MinRetryDelay * 2 }));
     }
 
-    [TestCase(HttpStatusCode.Conflict)]
-    [TestCase(HttpStatusCode.Unauthorized)]
-    [TestCase(HttpStatusCode.NotFound)]
-    public async Task StopsTheEventsWhenACPitwallRefusesThem(HttpStatusCode code)
+    [Test]
+    public async Task StopsTheEventsOnAProtocolMismatch()
     {
         var posts = 0;
         using var bridge = Bridge(_ =>
         {
             posts++;
-            return Task.FromResult(new HttpResponseMessage(code));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict));
         });
         var queue = Queue();
         queue.Add(Event(1));

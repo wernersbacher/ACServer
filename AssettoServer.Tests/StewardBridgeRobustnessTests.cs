@@ -270,12 +270,12 @@ public class StewardBridgeRobustnessTests
     }
 
     [Test]
-    public async Task AfterARefusalThePollsReportNoEventKinds()
+    public async Task AfterAProtocolMismatchThePollsReportNoEventKinds()
     {
         var polls = new List<string[]>();
         using var stop = new CancellationTokenSource();
         var queue = Queue();
-        using var events = Bridge(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)));
+        using var events = Bridge(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Conflict)));
         queue.Add(Event(1));
         await new StewardEventStream(events, queue, (_, _) => Task.CompletedTask).RunAsync(CancellationToken.None);
 

@@ -156,8 +156,6 @@ public sealed class StewardAdjudicationBridge : IDisposable
                     return new StewardPoll(StewardPollStatus.Ok, []);
                 case HttpStatusCode.Conflict:
                     return new StewardPoll(StewardPollStatus.ProtocolMismatch, [], (int)response.StatusCode);
-                case HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed:
-                    return new StewardPoll(StewardPollStatus.Refused, [], (int)response.StatusCode);
             }
 
             if (!response.IsSuccessStatusCode)
@@ -261,8 +259,6 @@ public sealed class StewardAdjudicationBridge : IDisposable
             return response.StatusCode switch
             {
                 HttpStatusCode.Conflict => new StewardEventsStatus(StewardPollStatus.ProtocolMismatch, (int)response.StatusCode),
-                HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed =>
-                    new StewardEventsStatus(StewardPollStatus.Refused, (int)response.StatusCode),
                 // a batch ACPitwall cannot read would fail again: dropped, not retried
                 HttpStatusCode.BadRequest => new StewardEventsStatus(StewardPollStatus.Rejected, (int)response.StatusCode),
                 // too large for ACPitwall: sent again in smaller batches
@@ -309,8 +305,6 @@ internal enum StewardPollStatus
     Failed,
     /// <summary>ACPitwall speaks another protocol (HTTP 409): the channel stops.</summary>
     ProtocolMismatch,
-    /// <summary>ACPitwall refused the channel (HTTP 401, 404, 405): the channel stops.</summary>
-    Refused,
     /// <summary>ACPitwall could not read a batch of events (HTTP 400), or it could not be written: the batch is dropped, not retried.</summary>
     Rejected,
     /// <summary>The batch of events was too large for ACPitwall (HTTP 413): it is split and sent again.</summary>

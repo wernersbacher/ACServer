@@ -10,6 +10,8 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
   (`release.ps1` refuses it otherwise).
 - `ScheduledWeatherPlugin` supports weather per session (`Sessions`: start weather and steps from each session start)
 - `--offline` runs a loopback-only server for local testing. `dev/offline-load-test.ps1` runs a five-minute single-driver smoke test with local checksums and UDP position verification.
+- `AssettoServer.LoadTest` runs a position-load probe with up to 40 drivers against an explicit server IP and game ports, including password joins and WeatherFX packet reception.
+- The ACPitwall command and event channels retry HTTP 401, 404 and 405 with exponential backoff so they can recover after a restart. HTTP 409 still stops the affected channel for the run.
 
 ## v1.4.0 (2026-12-10)
 
