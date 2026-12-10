@@ -16,7 +16,9 @@ public sealed class FileBasedUserGroup : IListableUserGroup, IDisposable
 
     public delegate FileBasedUserGroup Factory(string name, string path);
     
+    private readonly SignalHandler _signalHandler;
     private readonly string _path;
+    // Queued reloads and in-flight requests can outlive Dispose. This semaphore never allocates a wait handle.
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly ConcurrentDictionary<ulong, bool> _guidList = new();
     private readonly FileSystemWatcher _watcher;
@@ -26,7 +28,7 @@ public sealed class FileBasedUserGroup : IListableUserGroup, IDisposable
     public FileBasedUserGroup(SignalHandler signalHandler, string name, string path)
     {
         List = _guidList.Keys.ToList();
-        signalHandler.Reloaded += OnManualReload;
+        _signalHandler = signalHandler;
         _path = path;
         _watcher = new FileSystemWatcher(".");
         _watcher.NotifyFilter = NotifyFilters.LastWrite;
@@ -34,6 +36,7 @@ public sealed class FileBasedUserGroup : IListableUserGroup, IDisposable
         _watcher.Changed += OnFileChanged;
         _watcher.Error += OnError;
         _watcher.EnableRaisingEvents = true;
+        _signalHandler.Reloaded += OnManualReload;
     }
 
     private void OnError(object sender, ErrorEventArgs e)
@@ -127,7 +130,7 @@ public sealed class FileBasedUserGroup : IListableUserGroup, IDisposable
 
     public void Dispose()
     {
-        _lock.Dispose();
+        _signalHandler.Reloaded -= OnManualReload;
         _watcher.Dispose();
     }
 }

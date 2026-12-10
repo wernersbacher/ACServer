@@ -31,13 +31,6 @@ public class FileBasedUserGroupProvider : IHostedService, IUserGroupProvider
         }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        foreach (var group in _userGroups.Values)
-        {
-            group.Dispose();
-        }
-        
-        return Task.CompletedTask;
-    }
+    // Autofac disposes the groups with the host container, after hosted services such as Kestrel have stopped.
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }

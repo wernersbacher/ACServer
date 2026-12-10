@@ -1,8 +1,12 @@
 using System.Net;
+using AssettoServer.Server;
 using AssettoServer.Server.Configuration;
 using AssettoServer.Server.Configuration.Extra;
+using AssettoServer.Server.UserGroup;
 using AssettoServer.Shared.Model;
+using Autofac;
 using FluentValidation;
+using Microsoft.Extensions.Hosting;
 
 namespace AssettoServer.Tests;
 
@@ -38,6 +42,36 @@ public class ServerStartupSmokeTests
 
     private static ACServerConfiguration Load(string? serverCfgPath = null, bool offline = false)
         => new(null, ConfigurationLocations.FromOptions(null, serverCfgPath, null), false, null, offline);
+
+    [Test]
+    public async Task FileBasedUserGroupsRemainAvailableUntilHostContainerDisposal()
+    {
+        const ulong adminGuid = 76561198000000000;
+        var config = Load();
+        File.WriteAllText(config.Extra.UserGroups[config.Extra.AdminUserGroup], $"{adminGuid}\n");
+        var builder = new ContainerBuilder();
+        builder.RegisterInstance(config);
+        builder.RegisterType<SignalHandler>().SingleInstance();
+        builder.RegisterType<FileBasedUserGroup>();
+        builder.RegisterType<FileBasedUserGroupProvider>().As<IUserGroupProvider>().As<IHostedService>().SingleInstance();
+
+        SignalHandler signalHandler;
+        await using (var container = builder.Build())
+        {
+            signalHandler = container.Resolve<SignalHandler>();
+            var hostedService = container.Resolve<IHostedService>();
+            await hostedService.StartAsync(CancellationToken.None);
+            var adminGroup = container.Resolve<IUserGroupProvider>().Resolve(config.Extra.AdminUserGroup)!;
+            Assert.That(await adminGroup.ContainsAsync(adminGuid), Is.True);
+
+            await hostedService.StopAsync(CancellationToken.None);
+
+            Assert.That(await adminGroup.ContainsAsync(adminGuid), Is.True);
+            Assert.That(signalHandler.Reloaded, Is.Not.Null);
+        }
+
+        Assert.That(signalHandler.Reloaded, Is.Null);
+    }
 
     [Test]
     public void FirstStartWritesAndLoadsTheDefaultConfiguration()
