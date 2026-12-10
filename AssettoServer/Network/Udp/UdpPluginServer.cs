@@ -247,7 +247,7 @@ public class UdpPluginServer : BackgroundService
                 {
                     var packet = packetReader.ReadPacket<SetRealtimePositionInterval>();
                     _realtimePosInterval = packet.Interval;
-                    Log.Information("UdpPlugin: setting realtime position interval to {Interval} ms", _realtimePosInterval);
+                    Log.Debug("UdpPlugin: setting realtime position interval to {Interval} ms", _realtimePosInterval);
                     break;
                 }
                 case UdpPluginProtocol.GetCarInfo:

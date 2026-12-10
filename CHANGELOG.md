@@ -3,6 +3,10 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
+## Unreleased
+
+- UDP plugin position interval updates are logged at debug level.
+
 ## v1.5.0 (2026-12-10)
 
 - Releases also tag the image with its major version (`:v1`), which consumers may pin: within a major version every
