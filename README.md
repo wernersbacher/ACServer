@@ -18,6 +18,8 @@ ACPitwall can opt in per server slot or Race Node and launch AssettoServer with 
 
 For qualifying without traffic, `SoloSessions: [Qualifying]` in `extra_cfg.yml` lets every driver drive alone in those sessions: the other players' cars are hidden and collisions are off, also for players joining mid-session (needs a minimum CSP version of 0.2.8 and `EnableClientMessages`); see [docs/solo-sessions.md](docs/solo-sessions.md).
 
+For weather that changes during an event, `ScheduledWeatherPlugin` fades from the start weather of `server_cfg.ini` to configured weathers at fixed times after the server start (`EnablePlugins: [ScheduledWeatherPlugin]`, `cfg/plugin_scheduled_weather_cfg.yml`); see [Plugins/ScheduledWeatherPlugin/README.md](Plugins/ScheduledWeatherPlugin/README.md).
+
 A fatal error ends AssettoServer with a non-zero exit code: 78 (EX_CONFIG) for configuration errors, 1 for anything else, 2 for invalid command line arguments.
 
 If the Steward bridge is unavailable at the finish, AssettoServer publishes the driven result for ACPitwall to review. Automatic reverse-grid races in this mode require an adjudicated result file.

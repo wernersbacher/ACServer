@@ -11,6 +11,8 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 - Release builds are published ReadyToRun (precompiled), so less code has to be compiled at startup; the binary grows
 - The startup log shows how long loading the configuration and the plugins took (debug) and the whole startup
   (`Server startup completed in … s`)
+- New `ScheduledWeatherPlugin`: fades from the start weather of `server_cfg.ini` to configured weathers at fixed times
+  after the server start (`cfg/plugin_scheduled_weather_cfg.yml`)
 
 ## v1.3.2 (2026-12-09)
 

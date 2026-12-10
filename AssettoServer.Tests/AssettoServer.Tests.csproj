@@ -36,6 +36,7 @@
       <ProjectReference Include="..\AssettoServer\AssettoServer.csproj" />
       <ProjectReference Include="..\Plugins\AutoModerationPlugin\AutoModerationPlugin.csproj" />
       <ProjectReference Include="..\Plugins\FastTravelPlugin\FastTravelPlugin.csproj" />
+      <ProjectReference Include="..\Plugins\ScheduledWeatherPlugin\ScheduledWeatherPlugin.csproj" />
       <ProjectReference Include="..\Plugins\TagModePlugin\TagModePlugin.csproj" />
       <ProjectReference Include="..\Plugins\VotingPresetPlugin\VotingPresetPlugin.csproj" />
     </ItemGroup>
