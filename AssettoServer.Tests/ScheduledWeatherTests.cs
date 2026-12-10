@@ -1,3 +1,4 @@
+using AssettoServer.Shared.Model;
 using AssettoServer.Shared.Weather;
 using ScheduledWeatherPlugin;
 
@@ -140,5 +141,211 @@ public class ScheduledWeatherTests
         var schedule = new WeatherSchedule([Step(30, WeatherFxType.Rain), Step(10, WeatherFxType.Fog), Step(10, WeatherFxType.Clear)]);
 
         Assert.That(schedule.Steps.Select(s => s.Weather), Is.EqualTo(new[] { WeatherFxType.Fog, WeatherFxType.Clear, WeatherFxType.Rain }));
+    }
+
+    // --- weather per session ---
+
+    private static ScheduledWeatherSession Session(SessionType type, WeatherFxType? startWeather = null, int startTransitionSeconds = 60,
+        params ScheduledWeatherStep[] steps) =>
+        new() { Session = type, StartWeather = startWeather, StartTransitionSeconds = startTransitionSeconds, Steps = steps.ToList() };
+
+    private static List<string> ValidateSessions(params ScheduledWeatherSession[] sessions) =>
+        new ScheduledWeatherConfigurationValidator()
+            .Validate(new ScheduledWeatherConfiguration { Sessions = sessions.ToList() })
+            .Errors.Select(e => e.PropertyName).ToList();
+
+    private static ScheduledWeatherConfiguration Parse(string yaml) =>
+        new YamlDotNet.Serialization.DeserializerBuilder().Build().Deserialize<ScheduledWeatherConfiguration>(yaml);
+
+    [Test]
+    public void SessionFileOfACPitwallIsParsedAndValid()
+    {
+        var cfg = Parse("""
+            Sessions:
+              - Session: Qualifying
+                StartWeather: Clear
+                StartTransitionSeconds: 60
+                Steps:
+                  - AfterMinutes: 10
+                    Weather: OvercastClouds
+                    TransitionSeconds: 300
+              - Session: Race
+                StartWeather: null
+                StartTransitionSeconds: 0
+                Steps: []
+              - Session: Practice
+            Steps: []
+            """);
+
+        Assert.That(new ScheduledWeatherConfigurationValidator().Validate(cfg).IsValid, Is.True);
+        Assert.That(cfg.Steps, Is.Empty);
+        Assert.That(cfg.Sessions.Select(s => s.Session), Is.EqualTo(new SessionType?[] { SessionType.Qualifying, SessionType.Race, SessionType.Practice }));
+        Assert.That(cfg.Sessions[0].StartWeather, Is.EqualTo(WeatherFxType.Clear));
+        Assert.That(cfg.Sessions[0].Steps.Single().Weather, Is.EqualTo(WeatherFxType.OvercastClouds));
+        Assert.That(cfg.Sessions[1].StartWeather, Is.Null);
+        Assert.That(cfg.Sessions[2].StartWeather, Is.Null);
+        Assert.That(cfg.Sessions[2].Steps, Is.Empty);
+    }
+
+    [Test]
+    public void LegacyFileIsStillValid()
+    {
+        var cfg = Parse("""
+            Steps:
+              - AfterMinutes: 20
+                Weather: OvercastClouds
+                TransitionSeconds: 300
+            """);
+
+        Assert.That(new ScheduledWeatherConfigurationValidator().Validate(cfg).IsValid, Is.True);
+        Assert.That(cfg.Sessions, Is.Empty);
+    }
+
+    [Test]
+    public void StepsAndSessionsTogetherAreValid()
+    {
+        var cfg = new ScheduledWeatherConfiguration { Steps = [Step(20)], Sessions = [Session(SessionType.Race, WeatherFxType.Rain)] };
+        Assert.That(new ScheduledWeatherConfigurationValidator().Validate(cfg).IsValid, Is.True);
+    }
+
+    [Test]
+    public void SessionsAloneAreEnough()
+    {
+        Assert.That(ValidateSessions(Session(SessionType.Practice)), Is.Empty);
+    }
+
+    [Test]
+    public void SessionWithoutTypeIsRefused()
+    {
+        Assert.That(ValidateSessions(new ScheduledWeatherSession { StartWeather = WeatherFxType.Clear }), Has.Some.Contains("Session"));
+    }
+
+    [Test]
+    public void DuplicateSessionIsRefused()
+    {
+        Assert.That(ValidateSessions(Session(SessionType.Race), Session(SessionType.Qualifying), Session(SessionType.Race)),
+            Is.EqualTo(new[] { "Sessions" }));
+    }
+
+    [Test]
+    public void StartWeatherNoneIsRefused()
+    {
+        Assert.That(ValidateSessions(Session(SessionType.Race, WeatherFxType.None)), Has.Some.Contains("StartWeather"));
+    }
+
+    [Test]
+    public void NegativeStartTransitionIsRefused()
+    {
+        Assert.That(ValidateSessions(Session(SessionType.Race, WeatherFxType.Clear, -1)), Has.Some.Contains("StartTransitionSeconds"));
+    }
+
+    [Test]
+    public void SessionStepsFollowTheStepRules()
+    {
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: [Step(20), Step(10)])), Has.Some.Contains("Steps"));
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: Step(-1))), Has.Some.Contains("AfterMinutes"));
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: Step(double.NaN))), Has.Some.Contains("AfterMinutes"));
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: Step(5, WeatherFxType.None))), Has.Some.Contains("Weather"));
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: Step(5, transitionSeconds: -1))), Has.Some.Contains("TransitionSeconds"));
+        Assert.That(ValidateSessions(Session(SessionType.Race, steps: [Step(0), Step(0, WeatherFxType.Rain), Step(12.5)])), Is.Empty);
+    }
+
+    [Test]
+    public void SessionStartFadesToTheStartWeather()
+    {
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Qualifying, WeatherFxType.Clear, 60)]);
+
+        var start = timeline.Start(SessionType.Qualifying, WeatherFxType.Rain);
+
+        Assert.That(start, Is.Not.Null);
+        Assert.That(start!.Weather, Is.EqualTo(WeatherFxType.Clear));
+        Assert.That(start.TransitionSeconds, Is.EqualTo(60));
+    }
+
+    [Test]
+    public void StartWeatherThatIsAlreadyUpcomingIsNotApplied()
+    {
+        // the first session: the server applied [WEATHER_0], which ACPitwall sets to the same weather
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Qualifying, WeatherFxType.Clear, 60, Step(10))]);
+
+        Assert.That(timeline.Start(SessionType.Qualifying, WeatherFxType.Clear), Is.Null);
+        Assert.That(timeline.Schedule!.Steps, Has.Count.EqualTo(1));
+    }
+
+    [Test]
+    public void SessionWithoutStartWeatherKeepsTheWeatherButRunsItsSteps()
+    {
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Race, null, 0, Step(5, WeatherFxType.Rain))]);
+
+        Assert.That(timeline.Start(SessionType.Race, WeatherFxType.Clear), Is.Null);
+        Assert.That(timeline.Schedule!.TakeDue(TimeSpan.FromMinutes(5)).Select(s => s.Weather), Is.EqualTo(new[] { WeatherFxType.Rain }));
+    }
+
+    [Test]
+    public void SessionTypeWithoutEntryKeepsTheWeatherAndHasNoSteps()
+    {
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Race, WeatherFxType.Rain, 0, Step(5))]);
+
+        Assert.That(timeline.Start(SessionType.Practice, WeatherFxType.Clear), Is.Null);
+        Assert.That(timeline.Schedule, Is.Null);
+    }
+
+    [Test]
+    public void SessionChangeDropsThePendingStepsOfThePreviousSession()
+    {
+        var timeline = new SessionWeatherTimeline([
+            Session(SessionType.Qualifying, WeatherFxType.Clear, 60, Step(10, WeatherFxType.OvercastClouds), Step(20, WeatherFxType.Fog)),
+            Session(SessionType.Race, WeatherFxType.LightRain, 0, Step(15, WeatherFxType.Rain)),
+        ]);
+
+        timeline.Start(SessionType.Qualifying, WeatherFxType.Clear);
+        Assert.That(timeline.Schedule!.TakeDue(TimeSpan.FromMinutes(12)).Select(s => s.Weather), Is.EqualTo(new[] { WeatherFxType.OvercastClouds }));
+
+        // the race starts before the 20 minute step of the qualifying was due: that step is gone, the race counts from zero
+        var start = timeline.Start(SessionType.Race, WeatherFxType.OvercastClouds);
+        Assert.That(start!.Weather, Is.EqualTo(WeatherFxType.LightRain));
+        Assert.That(start.TransitionSeconds, Is.Zero);
+        Assert.That(timeline.Schedule!.DelayUntilNext(TimeSpan.Zero), Is.EqualTo(TimeSpan.FromMinutes(15)));
+        Assert.That(timeline.Schedule.TakeDue(TimeSpan.FromMinutes(20)).Select(s => s.Weather), Is.EqualTo(new[] { WeatherFxType.Rain }));
+        Assert.That(timeline.Schedule.IsFinished, Is.True);
+
+        // a session without an entry drops the race's steps too
+        timeline.Start(SessionType.Booking, WeatherFxType.Rain);
+        Assert.That(timeline.Schedule, Is.Null);
+    }
+
+    [Test]
+    public void RestartOfTheSameSessionReappliesTheStartWeatherAndItsSteps()
+    {
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Race, WeatherFxType.Clear, 30, Step(10, WeatherFxType.Rain))]);
+
+        timeline.Start(SessionType.Race, WeatherFxType.Clear);
+        timeline.Schedule!.TakeDue(TimeSpan.FromMinutes(11));
+        Assert.That(timeline.Schedule.IsFinished, Is.True);
+
+        // restarted after the rain step: back to clear, the rain comes again after 10 minutes of the new session
+        var start = timeline.Start(SessionType.Race, WeatherFxType.Rain);
+        Assert.That(start!.Weather, Is.EqualTo(WeatherFxType.Clear));
+        Assert.That(start.TransitionSeconds, Is.EqualTo(30));
+        Assert.That(timeline.Schedule!.IsFinished, Is.False);
+        Assert.That(timeline.Schedule.DelayUntilNext(TimeSpan.Zero), Is.EqualTo(TimeSpan.FromMinutes(10)));
+    }
+
+    [Test]
+    public void SessionStepsWaitWhileTheRaceGridWaits()
+    {
+        // the session clock is negative during the wait time of a race
+        var timeline = new SessionWeatherTimeline([Session(SessionType.Race, steps: Step(0, WeatherFxType.Rain))]);
+        timeline.Start(SessionType.Race, WeatherFxType.Clear);
+
+        Assert.That(timeline.Schedule!.TakeDue(TimeSpan.FromSeconds(-30)), Is.Empty);
+        Assert.That(timeline.Schedule.DelayUntilNext(TimeSpan.FromSeconds(-30)), Is.EqualTo(TimeSpan.FromSeconds(30)));
+    }
+
+    [Test]
+    public void TimelineWithoutSessionsIsEmpty()
+    {
+        Assert.That(new SessionWeatherTimeline([]).IsEmpty, Is.True);
+        Assert.That(new SessionWeatherTimeline([]).Start(SessionType.Race, WeatherFxType.Clear), Is.Null);
     }
 }
