@@ -1,6 +1,7 @@
 #Requires -Version 7.0
 param(
-    [ValidateRange('Positive')][int]$DurationSeconds = 300
+    [ValidateRange('Positive')][int]$DurationSeconds = 300,
+    [ValidateRange(1, 40)][int]$Bots = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,7 +28,7 @@ UDP_PLUGIN_LOCAL_PORT=$pluginPort
 UDP_PLUGIN_ADDRESS=127.0.0.1:$observerPort
 REGISTER_TO_LOBBY=0
 CLIENT_SEND_INTERVAL_HZ=18
-MAX_CLIENTS=1
+MAX_CLIENTS=$Bots
 TIME_OF_DAY_MULT=1
 
 [PRACTICE]
@@ -39,11 +40,15 @@ BASE_TEMPERATURE_AMBIENT=18
 BASE_TEMPERATURE_ROAD=6
 "@ | Set-Content -LiteralPath (Join-Path $cfg 'server_cfg.ini')
 
-@'
-[CAR_0]
+$slots = foreach ($slot in 0..($Bots - 1)) {
+    @"
+[CAR_$slot]
 MODEL=loadtest_car
 SKIN=loadtest
-'@ | Set-Content -LiteralPath (Join-Path $cfg 'entry_list.ini')
+
+"@
+}
+$slots | Set-Content -LiteralPath (Join-Path $cfg 'entry_list.ini')
 
 @'
 UseSteamAuth: false
@@ -73,7 +78,7 @@ Push-Location -LiteralPath $repo
 try {
     $serverProject = 'AssettoServer/AssettoServer.csproj'
     $botProject = 'AssettoServer.LoadTest/AssettoServer.LoadTest.csproj'
-    dotnet build $serverProject --source $cache -p:NuGetAudit=false
+    dotnet build $serverProject --source $cache -p:NuGetAudit=false -p:UseSharedCompilation=false
     if ($LASTEXITCODE -ne 0) { throw 'Offline server build failed. Check the local SDK and NuGet cache.' }
     dotnet build $botProject --source $cache -p:NuGetAudit=false
     if ($LASTEXITCODE -ne 0) { throw 'Offline bot build failed. Check the local SDK and NuGet cache.' }
@@ -137,7 +142,9 @@ try {
     }
     if (-not $ready -or $server.HasExited) { throw "Local server did not start. See $run/server.log and server-error.log." }
 
-    dotnet $botDll --http-port $httpPort --content $run --observe-port $observerPort --duration $DurationSeconds
+    $botArgs = @('--http-port', $httpPort, '--content', $run, '--bots', $Bots, '--duration', $DurationSeconds)
+    if ($Bots -eq 1) { $botArgs += @('--observe-port', $observerPort) }
+    dotnet $botDll @botArgs
     if ($LASTEXITCODE -ne 0) { throw "The local load test failed. See $run/server.log and server-error.log." }
 } finally {
     $client.Dispose()

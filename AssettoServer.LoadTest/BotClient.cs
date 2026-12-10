@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Numerics;
-using AssettoServer.Shared.Network.Http.Responses;
 using AssettoServer.Shared.Network.Packets;
 using AssettoServer.Shared.Network.Packets.Incoming;
 using AssettoServer.Shared.Network.Packets.Outgoing;
@@ -12,95 +10,114 @@ using AssettoServer.Shared.Network.Packets.Shared;
 
 namespace AssettoServer.LoadTest;
 
-internal sealed class LocalBot
+internal sealed class BotClient(int number) : IDisposable
 {
-    private const uint CspVersion = 3424;
-    private static readonly Vector3 Position = new(1, 0, 1);
+    internal const uint CspVersion = 4293;
+    private readonly Vector3 _position = new(1 + (number - 1) * 5, 0, 1);
+    private readonly string _name = $"Load Test {number:D2}";
+    private readonly TcpClient _tcp = new(AddressFamily.InterNetwork) { NoDelay = true };
+    private readonly Socket _udp = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly byte[] _tcpReceiveBuffer = new byte[ushort.MaxValue + 2];
     private readonly byte[] _tcpSendBuffer = new byte[ushort.MaxValue + 2];
     private int _tcpPackets;
     private int _udpPackets;
+    private int _peerPositionPackets;
+    private int _weatherPackets;
     private int _pongs;
     private int _positionsSent;
     private int _observedPositions;
     private bool _cspHandshakeAnswered;
     private long _lastObservedPositionMs;
     private bool _welcomed;
+    private HandshakeResponse _handshake = null!;
 
-    public static async Task RunAsync(ushort httpPort, TimeSpan duration, string content, string? car,
-        ushort? observePort, CancellationToken cancellationToken)
+    public async Task ConnectAsync(IPAddress address, ushort tcpPort, ushort udpPort, string car, LocalContent content,
+        string password, string features, bool useAdvertisedUdpPort, CancellationToken cancellationToken)
     {
-        using var observer = observePort is ushort port ? new UdpClient(new IPEndPoint(IPAddress.Loopback, port)) : null;
-        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
         using var setup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         setup.CancelAfter(TimeSpan.FromSeconds(15));
-        var info = await http.GetFromJsonAsync<InfoResponse>($"http://127.0.0.1:{httpPort}/INFO", setup.Token)
-            ?? throw new IOException("/INFO returned no server information.");
-        if (info.TPort == 0 || info.Port == 0 || info.Pass)
-            throw new IOException("The test needs a local server with TCP and UDP ports and an empty password.");
+        try
+        {
+            await _tcp.ConnectAsync(address, tcpPort, setup.Token);
+            _handshake = await HandshakeAsync(_tcp.GetStream(), content, car, password, features, setup.Token);
+            if (useAdvertisedUdpPort && _handshake.UdpPort != udpPort)
+                throw new IOException("The handshake UDP port differs from /INFO. Set --udp-port explicitly.");
 
-        car ??= info.Cars?.FirstOrDefault() ?? throw new IOException("The server advertised no car models.");
-        var bot = new LocalBot();
-        using var tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
-        using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        await tcp.ConnectAsync(IPAddress.Loopback, info.TPort, setup.Token);
-        var stream = tcp.GetStream();
-        var handshake = await bot.HandshakeAsync(stream, content, car, info.Port, setup.Token);
-        await bot.ConnectUdpAsync(udp, handshake, setup.Token);
-        Console.WriteLine($"Connected to {handshake.ServerName} as slot {handshake.SessionId}, {handshake.CarModel}, {handshake.RefreshRateHz} Hz.");
-        await bot.DriveAsync(stream, udp, observer, handshake, duration, cancellationToken);
+            await ConnectUdpAsync(address, udpPort, _handshake.SessionId, setup.Token);
+            Console.WriteLine($"{_name}: slot {_handshake.SessionId}, {_handshake.CarModel}, {_handshake.RefreshRateHz} Hz.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"{_name} timed out connecting to TCP {address}:{tcpPort} or UDP {address}:{udpPort}.");
+        }
     }
 
-    private async Task<HandshakeResponse> HandshakeAsync(NetworkStream stream, string content, string car, ushort udpPort,
+    private async Task<HandshakeResponse> HandshakeAsync(NetworkStream stream, LocalContent content, string car, string password, string features,
         CancellationToken token)
     {
         await SendTcpAsync(stream, new HandshakeRequest
         {
             ClientVersion = 202,
-            Guid = 76561197960265729UL,
-            Name = "Local Load Test",
+            Guid = (ulong)number,
+            Name = _name,
             Team = "",
             Nation = "",
             RequestedCar = car,
-            Password = "",
-            Features = $"CLIENT_MESSAGES,CUSTOM_UPDATE,{CspVersion}"
+            Password = password,
+            Features = features
         }, token);
 
         var reader = await ReadTcpAsync(stream, token);
         var id = reader.Read<ACServerProtocol>();
+        if (id == ACServerProtocol.AuthFailed)
+            throw new IOException($"{_name}: {reader.ReadUTF32String()}");
         if (id != ACServerProtocol.NewCarConnection)
-            throw new IOException($"Server rejected the connection ({id}).");
+            throw new IOException($"{_name}: server rejected the join ({id}).");
 
         var handshake = reader.ReadPacket<HandshakeResponse>();
-        if (handshake.UdpPort != udpPort || handshake.RefreshRateHz == 0)
-            throw new IOException("The handshake UDP port or refresh rate disagrees with the test setup.");
+        if (handshake.RefreshRateHz == 0 || handshake.CarModel != car)
+            throw new IOException($"{_name}: invalid refresh rate or unexpected car in the server handshake.");
 
-        await SendTcpAsync(stream, LocalContent.BuildChecksums(content, handshake), token);
+        await SendTcpAsync(stream, content.BuildChecksums(handshake), token);
         return handshake;
     }
 
-    private async Task ConnectUdpAsync(Socket socket, HandshakeResponse handshake, CancellationToken token)
+    private async Task ConnectUdpAsync(IPAddress address, ushort port, byte sessionId, CancellationToken token)
     {
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        socket.Connect(IPAddress.Loopback, handshake.UdpPort);
-        byte[] request = [(byte)ACServerProtocol.CarConnect, handshake.SessionId];
+        if (IPAddress.IsLoopback(address))
+            _udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        _udp.Connect(address, port);
+        byte[] request = [(byte)ACServerProtocol.CarConnect, sessionId];
         byte[] response = new byte[32];
-        await socket.SendAsync(request, SocketFlags.None, token);
-        int length = await socket.ReceiveAsync(response, SocketFlags.None, token);
-        if (length != 1 || response[0] != (byte)ACServerProtocol.CarConnect)
-            throw new IOException("The server did not acknowledge the UDP car connection.");
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            await _udp.SendAsync(request, SocketFlags.None, token);
+            using var reply = CancellationTokenSource.CreateLinkedTokenSource(token);
+            reply.CancelAfter(TimeSpan.FromSeconds(1));
+            try
+            {
+                int length = await _udp.ReceiveAsync(response, SocketFlags.None, reply.Token);
+                if (length == 1 && response[0] == (byte)ACServerProtocol.CarConnect)
+                    return;
+            }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        }
+
+        throw new IOException($"{_name}: no UDP car connection acknowledgement from {address}:{port}.");
     }
 
-    private async Task DriveAsync(NetworkStream stream, Socket udp, UdpClient? observer, HandshakeResponse handshake,
-        TimeSpan duration, CancellationToken cancellationToken)
+    public async Task DriveAsync(TimeSpan duration, int driverCount, UdpClient? observer, CancellationToken cancellationToken)
     {
+        NetworkStream stream = _tcp.GetStream();
+        var handshake = _handshake;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var started = Stopwatch.GetTimestamp();
-        Task drive = SendPositionsAsync(udp, handshake.RefreshRateHz, started, duration, stop.Token);
+        var phase = TimeSpan.FromSeconds((number - 1d) / driverCount / handshake.RefreshRateHz);
+        Task drive = SendPositionsAsync(_udp, handshake.RefreshRateHz, started, duration, phase, stop.Token);
         Task[] tasks = observer == null
-            ? [drive, ReadServerTcpAsync(stream, handshake.SessionId, stop.Token), ReadServerUdpAsync(udp, stop.Token)]
-            : [drive, ReadServerTcpAsync(stream, handshake.SessionId, stop.Token), ReadServerUdpAsync(udp, stop.Token), ObservePositionsAsync(observer, handshake.SessionId, stop.Token)];
+            ? [drive, ReadServerTcpAsync(stream, handshake.SessionId, stop.Token), ReadServerUdpAsync(_udp, stop.Token)]
+            : [drive, ReadServerTcpAsync(stream, handshake.SessionId, stop.Token), ReadServerUdpAsync(_udp, stop.Token), ObservePositionsAsync(observer, handshake.SessionId, stop.Token)];
 
         await Task.WhenAny(tasks);
         await stop.CancelAsync();
@@ -124,21 +141,22 @@ internal sealed class LocalBot
         using var disconnect = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         disconnect.CancelAfter(TimeSpan.FromSeconds(3));
         await exit.SendAsync(disconnect.Token);
-        Console.WriteLine($"Completed {elapsed.TotalSeconds:F1} s. Positions sent: {_positionsSent} ({_positionsSent / elapsed.TotalSeconds:F2} Hz). TCP received: {_tcpPackets}. UDP received: {_udpPackets}. Pongs sent: {_pongs}.");
+        Console.WriteLine($"{_name}: {elapsed.TotalSeconds:F1} s, {_positionsSent} positions sent ({_positionsSent / elapsed.TotalSeconds:F2} Hz), {_tcpPackets} TCP and {_udpPackets} UDP packets received ({_peerPositionPackets} position, {_weatherPackets} WeatherFX), {_pongs} pongs.");
         if (_cspHandshakeAnswered)
-            Console.WriteLine($"CSP handshake answered with version {CspVersion}.");
+            Console.WriteLine($"{_name}: CSP handshake answered with version {CspVersion}.");
         if (observer != null)
             Console.WriteLine($"Positions verified on local UDP plugin feed: {_observedPositions}.");
     }
 
-    private async Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, CancellationToken token)
+    private async Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
     {
+        await Task.Delay(phase, token);
         var buffer = new byte[64];
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1d / rate));
         do
         {
             var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
-                Position, Vector3.Zero, Vector3.Zero, 0, 0, 0, 0, 0, 0, 0, 0, default, 0, 0, 0);
+                _position, Vector3.Zero, Vector3.Zero, 0, 0, 0, 0, 0, 0, 0, 0, default, 0, 0, 0);
             await SendUdpAsync(socket, buffer, position, token);
             _positionsSent++;
             await timer.WaitForNextTickAsync(token);
@@ -168,10 +186,10 @@ internal sealed class LocalBot
 
                 uint minimumVersion = reader.Read<uint>();
                 bool requiresWeatherFx = reader.Read<bool>();
-                if (minimumVersion > CspVersion || requiresWeatherFx)
-                    throw new IOException($"This test profile supports CSP handshake version {CspVersion} without WeatherFX. Server minimum: {minimumVersion}, WeatherFX required: {requiresWeatherFx}.");
+                if (minimumVersion > CspVersion)
+                    throw new IOException($"{_name}: the test client supports CSP handshake version {CspVersion}, server requires {minimumVersion}.");
 
-                await SendTcpAsync(stream, new CSPHandshakeOut { Version = CspVersion }, token);
+                await SendTcpAsync(stream, new CSPHandshakeOut { Version = CspVersion, IsWeatherFxActive = requiresWeatherFx }, token);
                 _cspHandshakeAnswered = true;
             }
         }
@@ -185,9 +203,14 @@ internal sealed class LocalBot
         {
             int length = await socket.ReceiveAsync(receiveBuffer, SocketFlags.None, token);
             _udpPackets++;
-            var reader = new PacketReader(null, receiveBuffer.AsMemory(0, length));
-            if (length == 7 && reader.Read<ACServerProtocol>() == ACServerProtocol.PingUpdate)
+            if (length == 0)
+                continue;
+
+            var id = (ACServerProtocol)receiveBuffer[0];
+            if (id == ACServerProtocol.PingUpdate && length == 7)
             {
+                var reader = new PacketReader(null, receiveBuffer.AsMemory(0, length));
+                reader.Read<ACServerProtocol>();
                 var ping = reader.ReadPacket<PingRequest>();
                 await SendUdpAsync(socket, sendBuffer, new PingResponse
                 {
@@ -195,6 +218,15 @@ internal sealed class LocalBot
                     ClientTime = unchecked((int)_clock.ElapsedMilliseconds)
                 }, token);
                 _pongs++;
+            }
+            else if (id is ACServerProtocol.PositionUpdate or ACServerProtocol.MegaPacket
+                     || (length >= 3 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.CustomUpdate))
+            {
+                _peerPositionPackets++;
+            }
+            else if (length >= 2 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.WeatherUpdate)
+            {
+                _weatherPackets++;
             }
         }
     }
@@ -206,7 +238,7 @@ internal sealed class LocalBot
             var datagram = await observer.ReceiveAsync(token);
             var reader = new PacketReader(null, datagram.Buffer);
             if (datagram.Buffer.Length >= 14 && reader.Read<UdpPluginProtocol>() == UdpPluginProtocol.CarUpdate
-                && reader.Read<byte>() == sessionId && reader.Read<Vector3>() == Position)
+                && reader.Read<byte>() == sessionId && reader.Read<Vector3>() == _position)
             {
                 _observedPositions++;
                 _lastObservedPositionMs = _clock.ElapsedMilliseconds;
@@ -238,5 +270,11 @@ internal sealed class LocalBot
         var writer = new PacketWriter(buffer);
         int length = writer.WritePacket(in packet);
         return socket.SendAsync(buffer.AsMemory(0, length), SocketFlags.None, token);
+    }
+
+    public void Dispose()
+    {
+        _udp.Dispose();
+        _tcp.Dispose();
     }
 }

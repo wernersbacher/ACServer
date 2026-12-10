@@ -1,24 +1,42 @@
 using System.CommandLine;
+using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using AssettoServer.LoadTest;
 
-var httpPort = new Option<ushort>("--http-port") { DefaultValueFactory = _ => 8081, Description = "Local server HTTP port" };
-var duration = new Option<int>("--duration") { DefaultValueFactory = _ => 300, Description = "Run duration in seconds" };
+const string loopbackAddress = "127.0.0.1";
+var server = new Option<string>("--server") { DefaultValueFactory = _ => loopbackAddress, Description = "IPv4 address of your AssettoServer instance" };
+var httpPort = new Option<ushort?>("--http-port") { Description = "Server HTTP port (loopback default: 8081)" };
+var tcpPort = new Option<ushort?>("--tcp-port") { Description = "Server game TCP port (loopback default: /INFO)" };
+var udpPort = new Option<ushort?>("--udp-port") { Description = "Server game UDP port (loopback default: /INFO)" };
+var bots = new Option<int?>("--bots") { DefaultValueFactory = _ => 1, Description = "Number of simulated drivers (1–40)" };
+var duration = new Option<int?>("--duration") { DefaultValueFactory = _ => 60, Description = "Run duration in seconds after all drivers connect" };
 var content = new Option<DirectoryInfo>("--content") { DefaultValueFactory = _ => new DirectoryInfo("."), Description = "Local Assetto Corsa root containing content/ and system/" };
-var car = new Option<string?>("--car") { Description = "Car model, defaults to the first model advertised by the server" };
+var car = new Option<string?>("--car") { Description = "Only use open slots of this car model" };
+var password = new Option<string?>("--password") { Description = "Server join password (or set ASSETTOSERVER_LOADTEST_PASSWORD)" };
 var observePort = new Option<ushort?>("--observe-port") { Description = "Local UDP plugin destination port to verify positions" };
-var command = new RootCommand("Run one simulated Assetto Corsa driver against a server on 127.0.0.1")
+var command = new RootCommand("Run simulated Assetto Corsa drivers against one AssettoServer instance you operate")
 {
-    httpPort, duration, content, car, observePort
+    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort
 };
 
 command.Validators.Add(result =>
 {
-    if (result.GetValue(httpPort) == 0 || result.GetValue(observePort) == 0)
+    if (result.GetValue(httpPort) == 0 || result.GetValue(tcpPort) == 0 || result.GetValue(udpPort) == 0 || result.GetValue(observePort) == 0)
         result.AddError("Ports must be between 1 and 65535.");
-    if (result.GetValue(duration) <= 0)
+    if (!IPAddress.TryParse(result.GetValue(server) ?? loopbackAddress, out var address) || address.AddressFamily != AddressFamily.InterNetwork
+        || address.GetAddressBytes()[0] is 0 or >= 224)
+        result.AddError("--server must be a unicast IPv4 address.");
+    else if (!IPAddress.IsLoopback(address) && (result.GetValue(httpPort) == null || result.GetValue(tcpPort) == null || result.GetValue(udpPort) == null))
+        result.AddError("Set --http-port, --tcp-port and --udp-port explicitly for a remote server.");
+    int count = result.GetValue(bots) ?? 1;
+    if (count is < 1 or > 40)
+        result.AddError("--bots must be between 1 and 40.");
+    if (result.GetValue(observePort).HasValue && (count != 1 || address == null || !IPAddress.IsLoopback(address)))
+        result.AddError("--observe-port is for the single-driver loopback test.");
+    if ((result.GetValue(duration) ?? 60) <= 0)
         result.AddError("Duration must be a positive number of seconds.");
-    if (result.GetValue(content) is not { Exists: true })
+    if (result.GetValue(content) is { Exists: false })
         result.AddError("The local content root must exist.");
 });
 
@@ -26,17 +44,20 @@ command.SetAction(async (result, cancellationToken) =>
 {
     try
     {
-        await LocalBot.RunAsync(result.GetValue(httpPort), TimeSpan.FromSeconds(result.GetValue(duration)),
-            result.GetValue(content)!.FullName, result.GetValue(car), result.GetValue(observePort), cancellationToken);
+        var target = new IPEndPoint(IPAddress.Parse(result.GetValue(server) ?? loopbackAddress), result.GetValue(httpPort) ?? 8081);
+        var options = new RunOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), result.GetValue(bots) ?? 1,
+            TimeSpan.FromSeconds(result.GetValue(duration) ?? 60), result.GetValue(content)?.FullName ?? Environment.CurrentDirectory, result.GetValue(car),
+            result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "", result.GetValue(observePort));
+        await LoadTestRun.RunAsync(options, cancellationToken);
         return 0;
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
     {
         return 130;
     }
-    catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or OperationCanceledException)
+    catch (Exception ex) when (ex is IOException or SocketException or HttpRequestException or JsonException or OperationCanceledException)
     {
-        Console.Error.WriteLine($"Local load test failed: {ex.Message}");
+        Console.Error.WriteLine($"Load test failed: {ex.Message}");
         return 1;
     }
 });

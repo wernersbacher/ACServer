@@ -1,0 +1,86 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
+using AssettoServer.Shared.Network.Http.Responses;
+
+namespace AssettoServer.LoadTest;
+
+internal sealed record RunOptions(IPEndPoint Http, ushort? TcpPort, ushort? UdpPort, int Bots, TimeSpan Duration,
+    string ContentRoot, string? Car, string Password, ushort? ObserverPort);
+
+internal static class LoadTestRun
+{
+    public static async Task RunAsync(RunOptions options, CancellationToken token)
+    {
+        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+        {
+            BaseAddress = new Uri($"http://{options.Http}/"),
+            Timeout = TimeSpan.FromSeconds(10)
+        };
+        var info = await http.GetFromJsonAsync<InfoResponse>("INFO", token)
+            ?? throw new IOException("/INFO returned no server information.");
+        ushort tcpPort = options.TcpPort ?? info.TPort;
+        ushort udpPort = options.UdpPort ?? info.Port;
+        if (tcpPort == 0 || udpPort == 0)
+            throw new IOException("Set the game TCP and UDP ports explicitly or use a server that advertises them in /INFO.");
+
+        var entries = await http.GetFromJsonAsync<EntryListResponse>("JSON%7C0", token)
+            ?? throw new IOException("The server returned no entry list.");
+        if (entries.Features?.Contains("STEAM_TICKET") == true)
+            throw new IOException("This server requires Steam authentication. This test client supports server-password and open joins.");
+        if (info.Pass && string.IsNullOrEmpty(options.Password))
+            throw new IOException("The server requires a join password. Set ASSETTOSERVER_LOADTEST_PASSWORD or --password.");
+        if (Encoding.UTF8.GetByteCount(options.Password) > byte.MaxValue)
+            throw new IOException("The server join password exceeds the protocol's 255-byte limit.");
+
+        string[] cars = (entries.Cars ?? []).Where(slot => slot.IsEntryList && !slot.IsConnected
+                && (options.Car == null || slot.Model == options.Car))
+            .Select(slot => slot.Model).Take(options.Bots).ToArray();
+        int free = Math.Min(cars.Length, info.MaxClients - info.Clients);
+        if (free < options.Bots)
+            throw new IOException($"Only {Math.Max(0, free)} open slots match the request for {options.Bots} drivers.");
+        if (cars.Any(model => !LocalContent.IsFileName(model) || Encoding.UTF8.GetByteCount(model) > byte.MaxValue))
+            throw new IOException("The server advertised an invalid car model identifier.");
+
+        string features = entries.Features?.Contains("WEATHERFX_V1") == true
+            ? $"CLIENT_MESSAGES,CUSTOM_UPDATE,WEATHERFX_V1,{BotClient.CspVersion}"
+            : $"CLIENT_MESSAGES,CUSTOM_UPDATE,{BotClient.CspVersion}";
+        Console.WriteLine($"Target {info.Name}: HTTP {options.Http}, TCP {tcpPort}, UDP {udpPort}, {options.Bots} driver(s).");
+
+        using var observer = options.ObserverPort is ushort port ? new UdpClient(new IPEndPoint(IPAddress.Loopback, port)) : null;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var content = new LocalContent(options.ContentRoot);
+        var drivers = new List<BotClient>(options.Bots);
+        try
+        {
+            for (int i = 0; i < cars.Length; i++)
+            {
+                var driver = new BotClient(i + 1);
+                drivers.Add(driver);
+                await driver.ConnectAsync(options.Http.Address, tcpPort, udpPort, cars[i], content,
+                    options.Password, features, options.UdpPort == null, stop.Token);
+            }
+
+            await Task.WhenAll(drivers.Select(driver => DriveAsync(driver, options, observer, stop)));
+        }
+        finally
+        {
+            foreach (var driver in drivers)
+                driver.Dispose();
+        }
+    }
+
+    private static async Task DriveAsync(BotClient driver, RunOptions options, UdpClient? observer, CancellationTokenSource stop)
+    {
+        try
+        {
+            await driver.DriveAsync(options.Duration, options.Bots, observer, stop.Token);
+        }
+        catch
+        {
+            await stop.CancelAsync();
+            throw;
+        }
+    }
+}
