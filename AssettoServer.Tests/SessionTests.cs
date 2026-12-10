@@ -215,6 +215,27 @@ public class SessionTests
         Assert.That(await incomplete.ReadPacketAsync(), Is.Zero);
     }
 
+    [TestCase(180, 3)]
+    [TestCase(0, 0)]
+    [TestCase(90, 2)]
+    [TestCase(3600, 60)]
+    [TestCase(ushort.MaxValue * 60, ushort.MaxValue)]
+    public void PluginSetSessionTimeIsSecondsAndBecomesMinutes(int seconds, int minutes)
+    {
+        int? converted = SessionManager.PluginSessionTimeToMinutes(seconds);
+        Assert.That(converted, Is.EqualTo(minutes));
+
+        // What CM shows: durations are advertised in seconds, so a 3-minute qualifying must advertise 180, not 10800.
+        var qualifying = new SessionConfiguration { Type = SessionType.Qualifying, Time = converted!.Value };
+        Assert.That(qualifying.AdvertisedDuration, Is.EqualTo(minutes * 60));
+    }
+
+    [TestCase(-1)]
+    [TestCase(ushort.MaxValue * 60 + 1)]
+    [TestCase(int.MaxValue)]
+    public void PluginSetSessionTimeOutOfRangeIsRejected(int seconds) =>
+        Assert.That(SessionManager.PluginSessionTimeToMinutes(seconds), Is.Null);
+
     private static SessionState CreateSession(SessionType type) => new(new SessionConfiguration { Type = type }, () => 0);
 
     private sealed record TestDriver(ulong Guid) : IClient

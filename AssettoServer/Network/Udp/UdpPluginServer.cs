@@ -301,7 +301,7 @@ public class UdpPluginServer : BackgroundService
                     if (_sessionManager.UpdateSessionConfiguration(sessionInfo))
                     {
                         SendSessionInfo(sessionInfo.SessionIndex, false);
-                        Log.Information("UdpPlugin: session {Index} set to name {SessionName}, type {SessionType}, laps {SessionLaps}, time {SessionTime}, waitTime {SessionWaitTime}",
+                        Log.Information("UdpPlugin: session {Index} set to name {SessionName}, type {SessionType}, laps {SessionLaps}, time {SessionTime}s, waitTime {SessionWaitTime}s",
                             sessionInfo.SessionIndex, sessionInfo.SessionName, sessionInfo.SessionType, sessionInfo.Laps, sessionInfo.Time, sessionInfo.WaitTime);
                     }
                     else

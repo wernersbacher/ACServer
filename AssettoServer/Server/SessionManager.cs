@@ -407,14 +407,22 @@ public class SessionManager : BackgroundLifecycleService
         }
     }
 
+    /// <summary>
+    /// ACSP_SET_SESSION_INFO carries the session time in seconds (Kunos plugin protocol), while the session configuration
+    /// holds minutes like TIME in server_cfg.ini. Rounds up so a partial minute is not cut off. Null when out of range.
+    /// </summary>
+    internal static int? PluginSessionTimeToMinutes(int seconds) =>
+        seconds is < 0 || (seconds + 59L) / 60 > ushort.MaxValue ? null : (int)((seconds + 59L) / 60);
+
     internal bool UpdateSessionConfiguration(SetSessionInfo change)
     {
         lock (_sessionLock)
         {
+            int? timeMinutes = PluginSessionTimeToMinutes(change.Time);
             if (change.SessionIndex >= _configuration.Sessions.Count ||
                 change.SessionType is not (SessionType.Practice or SessionType.Qualifying or SessionType.Race) ||
-                change.Time is < 0 or > ushort.MaxValue || change.Laps is < 0 or > ushort.MaxValue ||
-                change.WaitTime > ushort.MaxValue || (change.SessionType == SessionType.Race && change.Time == 0 && change.Laps == 0))
+                timeMinutes == null || change.Laps is < 0 or > ushort.MaxValue ||
+                change.WaitTime > ushort.MaxValue || (change.SessionType == SessionType.Race && timeMinutes == 0 && change.Laps == 0))
             {
                 return false;
             }
@@ -430,7 +438,7 @@ public class SessionManager : BackgroundLifecycleService
                 Name = change.SessionName,
                 Type = change.SessionType,
                 Laps = change.Laps,
-                Time = change.Time,
+                Time = timeMinutes.Value,
                 WaitTime = change.WaitTime,
                 IsOpen = old.IsOpen,
                 Infinite = old.Infinite && change.SessionType == SessionType.Practice
