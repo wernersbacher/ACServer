@@ -13,6 +13,7 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 - `AssettoServer.LoadTest` runs a position-load probe with up to 40 drivers against an explicit server IP and game ports, including password joins and WeatherFX packet reception.
 - The ACPitwall command and event channels retry HTTP 401, 404 and 405 with exponential backoff so they can recover after a restart. HTTP 409 still stops the affected channel for the run.
 - Session finalization retries transient ACPitwall failures for up to 45 seconds before publishing unadjusted results.
+- `ReplayPlugin` can save archives in a configurable `OutputDirectory` and optionally keep only the newest `MaxSavedReplays` archives. Existing installations still save to the working directory by default.
 
 ## v1.4.0 (2026-12-10)
 

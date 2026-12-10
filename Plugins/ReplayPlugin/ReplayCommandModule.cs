@@ -32,8 +32,7 @@ public class ReplayCommandModule : ACModuleBase
     [Command("replay_id")]
     public async Task SaveReplayIdAsync(int seconds, byte sessionId)
     {
-        var filename = $"replay_{DateTime.Now:yyyyMMdd'T'HHmmss}_{sessionId}.acreplay";
-        await _replayService.SaveReplayAsync(seconds, sessionId, filename);
-        Reply($"Saved replay {filename}");
+        var archive = await _replayService.SaveCommandReplayAsync(seconds, sessionId);
+        Reply($"Saved replay {archive}");
     }
 }

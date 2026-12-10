@@ -105,6 +105,8 @@ public class ReplayWriter
 
         var filename = Path.GetFileName(outputPath);
         var tempDirectory = Directory.CreateTempSubdirectory("assettoserver-replay-");
+        var archivePath = $"{outputPath}.zip";
+        var pendingArchivePath = $"{archivePath}.{Guid.NewGuid():N}.tmp";
         try
         {
             using (var file = File.Create(Path.Join(tempDirectory.FullName, filename)))
@@ -228,7 +230,15 @@ public class ReplayWriter
                 writer.Write(1);
             }
             
-            ZipFile.CreateFromDirectory(tempDirectory.FullName, $"{outputPath}.zip");
+            try
+            {
+                ZipFile.CreateFromDirectory(tempDirectory.FullName, pendingArchivePath);
+                File.Move(pendingArchivePath, archivePath);
+            }
+            finally
+            {
+                File.Delete(pendingArchivePath);
+            }
         }
         finally
         {

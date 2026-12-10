@@ -11,5 +11,7 @@ public class ReplayConfigurationValidator : AbstractValidator<ReplayConfiguratio
         RuleFor(cfg => cfg.SegmentTargetSeconds).GreaterThanOrEqualTo(10);
         RuleFor(cfg => cfg.ReplayDurationSeconds).GreaterThan(30);
         RuleFor(cfg => cfg.RefreshRateDivisor).GreaterThanOrEqualTo(1);
+        RuleFor(cfg => cfg.OutputDirectory).NotEmpty();
+        RuleFor(cfg => cfg.MaxSavedReplays).GreaterThanOrEqualTo(0);
     }
 }
