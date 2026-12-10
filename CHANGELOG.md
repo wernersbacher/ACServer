@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.5.1 (2026-12-10)
 
 - Fix an intermittent HTTP entry list error during server stop or restart by keeping file-based user groups available until the web server stops.
 - Log the server's CSP requirements at startup and the missing features, client build and feature-list status when a join is rejected.
