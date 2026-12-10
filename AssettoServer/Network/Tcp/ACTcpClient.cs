@@ -396,16 +396,13 @@ public class ACTcpClient : IClient
 
                     Logger.Information("{ClientName} ({ClientSteamId} - {ClientIpEndpoint}) is attempting to connect ({CarModel})", handshakeRequest.Name, handshakeRequest.Guid, (IPEndPoint?)TcpClient.Client.RemoteEndPoint, handshakeRequest.RequestedCar);
 
-                    List<string> cspFeatures;
-                    if (!string.IsNullOrEmpty(handshakeRequest.Features))
-                    {
-                        cspFeatures = handshakeRequest.Features.Split(',').ToList();
-                        Logger.Debug("{ClientName} supports extra CSP features: {ClientFeatures}", handshakeRequest.Name, cspFeatures);
-                    }
-                    else
-                    {
-                        cspFeatures = new List<string>();
-                    }
+                    List<string> cspFeatures = string.IsNullOrEmpty(handshakeRequest.Features)
+                        ? []
+                        : handshakeRequest.Features.Split(',').ToList();
+                    int? cspBuild = int.TryParse(cspFeatures.LastOrDefault(), out var build) ? build : null;
+                    bool featureFieldDecoded = handshakeRequest.Features != null;
+                    Logger.Debug("{ClientName} supports extra CSP features: {ClientFeatures} (CSP build {ClientCspBuild}, feature field decoded {FeatureFieldDecoded})",
+                        Name, cspFeatures, cspBuild, featureFieldDecoded);
 
                     AuthFailedResponse? response;
                     if (id != ACServerProtocol.RequestNewConnection || handshakeRequest.ClientVersion != 202)
@@ -422,8 +419,13 @@ public class ACTcpClient : IClient
                         SendPacket(new SessionClosedResponse());
                     else if (Name.Length == 0)
                         SendPacket(new AuthFailedResponse("Driver name cannot be empty."));
-                    else if (!_cspFeatureManager.ValidateHandshake(cspFeatures))
+                    else if (_cspFeatureManager.GetMissingRequiredFeatures(cspFeatures).ToArray() is { Length: > 0 } missingFeatures)
+                    {
+                        Logger.Warning("CSP handshake rejected for {ClientName}: missing {MissingCspFeatures}; client reported {ClientFeatureCount} features (CSP build {ClientCspBuild}, feature field decoded {FeatureFieldDecoded}); server WeatherFX {WeatherFxEnabled}, minimum CSP build {MinimumCspBuild}",
+                            Name, missingFeatures, cspFeatures.Count - (cspBuild.HasValue ? 1 : 0), cspBuild, featureFieldDecoded,
+                            _configuration.Extra.EnableWeatherFx, _configuration.CSPTrackOptions.MinimumCSPVersion);
                         SendPacket(new AuthFailedResponse("Missing CSP features. Please update CSP and/or Content Manager."));
+                    }
                     else if ((response = await _openSlotFilter.ShouldAcceptConnectionAsync(this, handshakeRequest)).HasValue)
                         SendPacket(response.Value);
                     else if (!await _entryCarManager.TrySecureSlotAsync(this, handshakeRequest))
@@ -438,11 +440,7 @@ public class ACTcpClient : IClient
                         EntryCar.SetActive();
                         SupportsCSPCustomUpdate = _configuration.Extra.EnableCustomUpdate && cspFeatures.Contains("CUSTOM_UPDATE");
 
-                        var cspVersionStr = cspFeatures.LastOrDefault("");
-                        if (int.TryParse(cspVersionStr, out var cspVersion))
-                        {
-                            CSPVersion = cspVersion;
-                        }
+                        CSPVersion = cspBuild;
 
                         // Gracefully despawn AI cars
                         EntryCar.SetAiOverbooking(0);

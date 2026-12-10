@@ -24,6 +24,7 @@ public class ACServer : BackgroundLifecycleService
     private readonly SessionManager _sessionManager;
     private readonly EntryCarManager _entryCarManager;
     private readonly GeoParamsManager _geoParamsManager;
+    private readonly CSPFeatureManager _cspFeatureManager;
     private readonly IHostApplicationLifetime _applicationLifetime;
 
     /// <summary>
@@ -49,6 +50,7 @@ public class ACServer : BackgroundLifecycleService
         _sessionManager = sessionManager;
         _entryCarManager = entryCarManager;
         _geoParamsManager = geoParamsManager;
+        _cspFeatureManager = cspFeatureManager;
         _applicationLifetime = applicationLifetime;
 
         blacklistService.Changed += OnBlacklistChanged;
@@ -99,6 +101,9 @@ public class ACServer : BackgroundLifecycleService
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        Log.Information("CSP join requirements: WeatherFX {WeatherFxEnabled}, minimum CSP build {MinimumCspBuild}, required features {RequiredCspFeatures}, advertised features {AdvertisedCspFeatures}",
+            _configuration.Extra.EnableWeatherFx, _configuration.CSPTrackOptions.MinimumCSPVersion,
+            _cspFeatureManager.RequiredFeatures.ToArray(), _cspFeatureManager.Features.Keys.ToArray());
         Log.Information("Starting HTTP server on port {HttpPort}", _configuration.Server.HttpPort);
         
         var mainThread = new Thread(() => MainLoop(stoppingToken))

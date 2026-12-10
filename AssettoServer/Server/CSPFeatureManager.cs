@@ -1,28 +1,22 @@
 ﻿using System.Collections.Generic;
+using System.Linq;
 
 namespace AssettoServer.Server;
 
 public class CSPFeatureManager
 {
     public Dictionary<string, CSPFeature> Features { get; } = new();
+    public IEnumerable<string> RequiredFeatures => Features.Values.Where(feature => feature.Mandatory).Select(feature => feature.Name);
 
     public void Add(CSPFeature feature)
     {
         Features.Add(feature.Name, feature);
     }
 
-    public bool ValidateHandshake(List<string> features)
-    {
-        foreach (var serverFeature in Features.Values)
-        {
-            if (serverFeature.Mandatory && !features.Contains(serverFeature.Name))
-            {
-                return false;
-            }
-        }
+    public bool ValidateHandshake(List<string> features) => !GetMissingRequiredFeatures(features).Any();
 
-        return true;
-    }
+    public IEnumerable<string> GetMissingRequiredFeatures(List<string> features) =>
+        RequiredFeatures.Where(feature => !features.Contains(feature));
 }
 
 public class CSPFeature

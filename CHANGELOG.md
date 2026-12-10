@@ -5,6 +5,7 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 
 ## Unreleased
 
+- Log the server's CSP requirements at startup and the missing features, client build and feature-list status when a join is rejected.
 - UDP plugin position interval updates are logged at debug level.
 
 ## v1.5.0 (2026-12-10)
