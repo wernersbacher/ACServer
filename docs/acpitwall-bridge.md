@@ -2,7 +2,7 @@
 
 The bridge connects AssettoServer to the ACPitwall instance that started it. Protocol 2 has three parts:
 
-- `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result (unchanged from protocol 1).
+- `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result. It retries the same session and lap count after temporary failures for up to 45 seconds, with an 8-second timeout per request. A `409` or an exhausted retry window triggers publication without Steward decisions.
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
 - `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps, short clips of collisions), the connection quality of each driver, only the kinds ACPitwall asks for over the command channel.
 

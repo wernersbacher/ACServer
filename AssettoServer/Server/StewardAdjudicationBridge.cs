@@ -31,6 +31,9 @@ public sealed class StewardAdjudicationBridge : IDisposable
     /// <summary>How long a poll of the command channel may take: ACPitwall holds it open up to 20 s, plus the network.</summary>
     internal static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(35);
     private static readonly TimeSpan FinishTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan FinishBudget = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan[] FinishRetryDelays =
+        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(15)];
     /// <summary>How long a POST /events may take (ACPitwall answers at once).</summary>
     internal static readonly TimeSpan EventsTimeout = TimeSpan.FromSeconds(10);
 
@@ -78,51 +81,81 @@ public sealed class StewardAdjudicationBridge : IDisposable
         Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_TOKEN"),
         Environment.GetEnvironmentVariable("ACPITWALL_STEWARD_PROTOCOL"));
 
-    internal async Task<StewardDecisions?> FinalizeAsync(int session, SessionType type, int lapEvents, CancellationToken stoppingToken)
+    internal async Task<StewardDecisions?> FinalizeAsync(int session, SessionType type, int lapEvents, CancellationToken stoppingToken,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
     {
         if (_http == null)
             return null;
 
+        var finalization = new StewardFinalizationRequest(session, type.ToString().ToLowerInvariant(), lapEvents);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        budget.CancelAfter(FinishBudget);
+
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint)
+            for (var attempt = 0; ; attempt++)
             {
-                Content = JsonContent.Create(new StewardFinalizationRequest(session, type.ToString().ToLowerInvariant(), lapEvents))
-            };
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
-            request.Headers.Add(ProtocolHeader, Protocol);
+                budget.Token.ThrowIfCancellationRequested();
+                try
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint)
+                    {
+                        Content = JsonContent.Create(finalization)
+                    };
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+                    request.Headers.Add(ProtocolHeader, Protocol);
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            timeout.CancelAfter(FinishTimeout);
-            using var response = await _http.SendAsync(request, timeout.Token);
-            if (response.StatusCode == HttpStatusCode.Conflict)
-            {
-                Log.Error("ACPitwall refused stewardship finalization for session {Session}: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Results are published without Steward decisions; update AssettoServer or ACPitwall so their protocols match", session, Protocol);
-                return null;
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                    timeout.CancelAfter(FinishTimeout);
+                    using var response = await _http.SendAsync(request, timeout.Token);
+                    if (response.StatusCode == HttpStatusCode.Conflict)
+                    {
+                        Log.Error("ACPitwall refused stewardship finalization for session {Session}: Steward bridge protocol {Protocol} does not match ACPitwall (HTTP 409). Results are published without Steward decisions; update AssettoServer or ACPitwall so their protocols match", session, Protocol);
+                        return null;
+                    }
+
+                    if (response.IsSuccessStatusCode)
+                    {
+                        if (await response.Content.ReadFromJsonAsync<StewardDecisions>(timeout.Token) is { } decisions)
+                            return decisions;
+                        Log.Debug("ACPitwall returned no stewardship decisions for session {Session}", session);
+                    }
+                    else if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed
+                             or HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+                    {
+                        Log.Debug("ACPitwall stewardship finalization for session {Session} received HTTP {Status}", session, (int)response.StatusCode);
+                    }
+                    else
+                    {
+                        Log.Warning("ACPitwall declined stewardship finalization for session {Session}: HTTP {Status}", session, (int)response.StatusCode);
+                        return null;
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException ||
+                                           ex is OperationCanceledException && !budget.IsCancellationRequested)
+                {
+                    Log.Debug("ACPitwall stewardship finalization failed for session {Session}: {Error}", session, ex.GetType().Name);
+                }
+
+                if (attempt == FinishRetryDelays.Length)
+                    break;
+
+                await (delay ?? Task.Delay)(FinishRetryDelays[attempt], budget.Token);
             }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                Log.Warning("ACPitwall declined stewardship finalization for session {Session}: HTTP {Status}", session, (int)response.StatusCode);
+        }
+        catch (OperationCanceledException) when (budget.IsCancellationRequested)
+        {
+            if (stoppingToken.IsCancellationRequested)
                 return null;
-            }
-
-            return await response.Content.ReadFromJsonAsync<StewardDecisions>(timeout.Token);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            return null;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or NotSupportedException)
-        {
-            Log.Warning("ACPitwall stewardship finalization failed for session {Session}: {Error}", session, ex.GetType().Name);
-            return null;
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "ACPitwall stewardship finalization failed unexpectedly for session {Session}", session);
             return null;
         }
+
+        Log.Warning("ACPitwall stewardship finalization for session {Session} did not succeed within the retry budget", session);
+        return null;
     }
 
     /// <summary>
