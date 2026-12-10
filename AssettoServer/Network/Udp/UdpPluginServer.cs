@@ -64,6 +64,9 @@ public class UdpPluginServer : BackgroundService
         }
         var ip = IPAddress.Parse(addressSplit[0]);
 
+        if (_configuration.Offline && !IPAddress.IsLoopback(ip))
+            throw new ConfigurationException("Offline mode requires a loopback UDP_PLUGIN_ADDRESS.");
+
         if (_configuration.Server.UdpPluginLocalPort == outPort)
         {
             throw new ConfigurationException("UDP_PLUGIN_ADDRESS port needs to be different from UDP_PLUGIN_LOCAL_PORT");
@@ -81,7 +84,7 @@ public class UdpPluginServer : BackgroundService
         
         _socket.DisableUdpIcmpExceptions();
         _socket.ReceiveTimeout = 1000;
-        _socket.Bind(new IPEndPoint(IPAddress.Any, _configuration.Server.UdpPluginLocalPort));
+        _socket.Bind(new IPEndPoint(_configuration.ListenAddress, _configuration.Server.UdpPluginLocalPort));
 
         Task realtimeTask = Task.Run(async () =>
         {

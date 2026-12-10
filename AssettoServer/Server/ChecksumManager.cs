@@ -3,10 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using AssettoServer.Server.Configuration;
+using AssettoServer.Shared.Utils;
 using AssettoServer.Utils;
 using Serilog;
 
@@ -145,23 +145,7 @@ public class ChecksumManager : HostedLifecycleService
     {
         if (File.Exists(filePath))
         {
-            if (surfaceFix)
-            {
-                var bytes = File.ReadAllBytes(filePath);
-                var firstSurface = bytes.IndexOf("SURFACE_0"u8);
-                if (firstSurface > 0)
-                {
-                    "CSP"u8.CopyTo(bytes.AsSpan(firstSurface, 3));
-                }
-
-                checksum = MD5.HashData(bytes);
-            }
-            else
-            {
-                using var fileStream = File.OpenRead(filePath);
-                checksum = MD5.HashData(fileStream);
-            }
-
+            checksum = ContentChecksum.Compute(filePath, surfaceFix);
             return true;
         }
 

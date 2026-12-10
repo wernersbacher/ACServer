@@ -46,12 +46,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VotingWeatherPlugin", "Plug
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WordFilterPlugin", "Plugins\WordFilterPlugin\WordFilterPlugin.csproj", "{AAE4F076-B87D-AEE9-0616-4931C73D10E9}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AssettoServer.LoadTest", "AssettoServer.LoadTest\AssettoServer.LoadTest.csproj", "{CF65C6B2-30A8-4624-827A-F8A0E70E2F59}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{CF65C6B2-30A8-4624-827A-F8A0E70E2F59}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{CF65C6B2-30A8-4624-827A-F8A0E70E2F59}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{CF65C6B2-30A8-4624-827A-F8A0E70E2F59}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{CF65C6B2-30A8-4624-827A-F8A0E70E2F59}.Release|Any CPU.Build.0 = Release|Any CPU
 		{441A819C-3700-66F0-6D64-F974E5AD6001}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{441A819C-3700-66F0-6D64-F974E5AD6001}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{441A819C-3700-66F0-6D64-F974E5AD6001}.Release|Any CPU.ActiveCfg = Release|Any CPU

@@ -2,6 +2,7 @@
 using System.IO;
 using System.Net.Http;
 using System.Threading.Tasks;
+using AssettoServer.Server.Configuration;
 using AssettoServer.Utils;
 using Serilog;
 
@@ -15,16 +16,22 @@ public class IniTrackParamsProvider : ITrackParamsProvider
         "https://raw.githubusercontent.com/ac-custom-shaders-patch/acc-extension-config/master/config/data_track_params.ini";
         
     private readonly HttpClient _httpClient;
-        
+    private readonly bool _offline;
+
     public IniTrackParamsProvider()
     {
         _httpClient = new HttpClient();
         _httpClient.Timeout = TimeSpan.FromSeconds(10);
     }
 
+    public IniTrackParamsProvider(ACServerConfiguration configuration) : this()
+    {
+        _offline = configuration.Offline;
+    }
+
     public async Task InitializeAsync()
     {
-        if (!File.Exists(TrackParamsPath))
+        if (!_offline && !File.Exists(TrackParamsPath))
         {
             Log.Information("{Path} not found, downloading from GitHub...", TrackParamsPath);
 

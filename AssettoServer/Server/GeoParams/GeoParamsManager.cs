@@ -24,7 +24,7 @@ public class GeoParamsManager : HostedLifecycleService
     {
         try
         {
-            var ret = await _geoParamsProvider.GetAsync();
+            var ret = _configuration.Offline ? null : await _geoParamsProvider.GetAsync();
 
             if (ret != null)
             {

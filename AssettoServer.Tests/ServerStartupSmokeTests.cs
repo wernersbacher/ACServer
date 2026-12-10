@@ -1,3 +1,4 @@
+using System.Net;
 using AssettoServer.Server.Configuration;
 using AssettoServer.Server.Configuration.Extra;
 using AssettoServer.Shared.Model;
@@ -35,8 +36,8 @@ public class ServerStartupSmokeTests
         Directory.Delete(_directory, true);
     }
 
-    private static ACServerConfiguration Load(string? serverCfgPath = null)
-        => new(null, ConfigurationLocations.FromOptions(null, serverCfgPath, null), false, null);
+    private static ACServerConfiguration Load(string? serverCfgPath = null, bool offline = false)
+        => new(null, ConfigurationLocations.FromOptions(null, serverCfgPath, null), false, null, offline);
 
     [Test]
     public void FirstStartWritesAndLoadsTheDefaultConfiguration()
@@ -70,6 +71,31 @@ public class ServerStartupSmokeTests
         Assert.That(config.Server.MaxClients, Is.EqualTo(2));
         Assert.That(config.Extra.Mode, Is.EqualTo(ServerMode.Freeroam));
         Assert.That(config.Extra.Network.PingIntervalMs, Is.EqualTo(500));
+    }
+
+    [Test]
+    public void OfflineConfigurationUsesLoopback()
+    {
+        var cfg = WriteMinimalConfiguration();
+        File.AppendAllText(Path.Join(cfg, "extra_cfg.yml"), "\nUseSteamAuth: false\n");
+
+        var config = Load(Path.Join(cfg, "server_cfg.ini"), offline: true);
+
+        Assert.That(config.ListenAddress, Is.EqualTo(IPAddress.Loopback));
+    }
+
+    [TestCase("REGISTER_TO_LOBBY=1", "UseSteamAuth: false", "REGISTER_TO_LOBBY")]
+    [TestCase("", "UseSteamAuth: true", "UseSteamAuth")]
+    [TestCase("", "UseSteamAuth: false\nEnableUPnP: true", "UPnP")]
+    [TestCase("", "UseSteamAuth: false\nEnablePlugins: [TestPlugin]", "EnablePlugins")]
+    public void OfflineConfigurationRejectsInternetServices(string serverOverride, string extraOverride, string setting)
+    {
+        var cfg = WriteMinimalConfiguration(serverOverrides: serverOverride);
+        File.AppendAllText(Path.Join(cfg, "extra_cfg.yml"), $"\n{extraOverride}\n");
+
+        var error = Assert.Throws<ConfigurationException>(() => Load(Path.Join(cfg, "server_cfg.ini"), offline: true));
+
+        Assert.That(error!.Message, Does.Contain(setting));
     }
 
     [Test]

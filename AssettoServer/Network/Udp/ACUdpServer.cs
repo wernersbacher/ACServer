@@ -73,7 +73,7 @@ public class ACUdpServer : BackgroundService
 
         _socket.DisableUdpIcmpExceptions();       
         _socket.ReceiveTimeout = 1000;
-        _socket.Bind(new IPEndPoint(IPAddress.Any, _port));
+        _socket.Bind(new IPEndPoint(_configuration.ListenAddress, _port));
         await Task.Factory.StartNew(() => ReceiveLoop(stoppingToken), TaskCreationOptions.LongRunning);
     }
 

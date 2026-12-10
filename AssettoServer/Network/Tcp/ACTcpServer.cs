@@ -1,5 +1,4 @@
 ﻿using System;
-using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -23,7 +22,7 @@ public class ACTcpServer : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         Log.Information("Starting TCP server on port {TcpPort}", _configuration.Server.TcpPort);
-        using var listener = new TcpListener(IPAddress.Any, _configuration.Server.TcpPort);
+        using var listener = new TcpListener(_configuration.ListenAddress, _configuration.Server.TcpPort);
         listener.Start();
 
         while (!stoppingToken.IsCancellationRequested)

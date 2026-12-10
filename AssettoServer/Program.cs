@@ -45,6 +45,7 @@ public static class Program
         public bool LoadPluginsFromWorkdir { get; set; } = false;
         public bool UseVerboseLogging { get; set; } = false;
         public bool UseRandomPreset { get; set; } = false;
+        public bool Offline { get; init; }
     }
 
     private class StartOptions
@@ -92,6 +93,7 @@ public static class Program
         var loadPluginsFromWorkdirOption = new Option<bool>("--plugins-from-workdir") { Description = "Additionally load plugins from working directory" };
         var useVerboseLoggingOption = new Option<bool>("--verbose") { Description = "Change log level to verbose" };
         var useRandomPresetOption = new Option<bool>("--use-random-preset", "-r") { Description = "Use a random available configuration preset" };
+        var offlineOption = new Option<bool>("--offline") { Description = "Run a local test server on IPv4 loopback without Internet services" };
 
         var rootCommand = new RootCommand("Custom Assetto Corsa server with focus on freeroam");
         rootCommand.Options.Add(presetOption);
@@ -100,6 +102,7 @@ public static class Program
         rootCommand.Options.Add(loadPluginsFromWorkdirOption);
         rootCommand.Options.Add(useVerboseLoggingOption);
         rootCommand.Options.Add(useRandomPresetOption);
+        rootCommand.Options.Add(offlineOption);
 
         rootCommand.Subcommands.Add(FastLaneCommand.CreateCommand());
         rootCommand.Subcommands.Add(GenerateConfigCommand.CreateCommand());
@@ -115,6 +118,7 @@ public static class Program
                 LoadPluginsFromWorkdir = parseResult.GetValue(loadPluginsFromWorkdirOption),
                 UseVerboseLogging = parseResult.GetValue(useVerboseLoggingOption),
                 UseRandomPreset = parseResult.GetValue(useRandomPresetOption),
+                Offline = parseResult.GetValue(offlineOption),
             });
             return ExitCode;
         });
@@ -163,7 +167,8 @@ public static class Program
         {
             _restartTask = new TaskCompletionSource<StartOptions>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var cts = new CancellationTokenSource();
-            var serverTask = RunServerAsync(startOptions.Preset, startOptions.ServerCfgPath, startOptions.EntryListPath, startOptions.PortOverrides ,options.UseVerboseLogging, cts.Token);
+            var serverTask = RunServerAsync(startOptions.Preset, startOptions.ServerCfgPath, startOptions.EntryListPath,
+                startOptions.PortOverrides, options.UseVerboseLogging, options.Offline, cts.Token);
             var finishedTask = await Task.WhenAny(serverTask, _restartTask.Task);
 
             if (finishedTask == _restartTask.Task)
@@ -201,6 +206,7 @@ public static class Program
         string? entryListPath,
         PortOverrides? portOverrides,
         bool useVerboseLogging,
+        bool offline,
         CancellationToken token = default)
     {
         ServerStartTimestamp = Stopwatch.GetTimestamp();
@@ -208,7 +214,7 @@ public static class Program
 
         try
         {
-            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides);
+            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides, offline);
 
             Logging.CreateLogger(IsContentManager, preset, useVerboseLogging, config.Extra.RedactIpAddresses, config.Extra.LokiSettings);
             Log.Debug("Configuration loaded in {ElapsedMs:0} ms", Stopwatch.GetElapsedTime(ServerStartTimestamp).TotalMilliseconds);
@@ -229,7 +235,7 @@ public static class Program
                                 .GetServices<Func<ConnectionDelegate, ConnectionDelegate>>()
                                 .ForEach(m => lo.Use(m))))
                         .UseStartup(_ => new Startup(config))
-                        .UseUrls($"http://0.0.0.0:{config.Server.HttpPort}");
+                        .UseUrls($"http://{config.ListenAddress}:{config.Server.HttpPort}");
                 })
                 .Build();
 

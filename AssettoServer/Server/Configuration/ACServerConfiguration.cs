@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Numerics;
 using System.Reflection;
 using System.Text.Json;
@@ -35,6 +36,8 @@ public partial class ACServerConfiguration
     [YamlIgnore] public string? CSPExtraOptions { get; }
     [YamlIgnore] public string BaseFolder { get; }
     [YamlIgnore] public bool LoadPluginsFromWorkdir { get; }
+    [YamlIgnore] internal bool Offline { get; }
+    [YamlIgnore] internal IPAddress ListenAddress => Offline ? IPAddress.Loopback : IPAddress.Any;
     [YamlIgnore] public int RandomSeed { get; } = Random.Shared.Next();
     [YamlIgnore] public string? Preset { get; }
     [YamlIgnore] public DrsZones DrsZones { get; }    
@@ -55,7 +58,13 @@ public partial class ACServerConfiguration
      * When "entryListPath" is set, it takes precedence and entry_list.ini will be loaded from the specified path.
      */
     public ACServerConfiguration(string? preset, ConfigurationLocations locations, bool loadPluginsFromWorkdir, PortOverrides? portOverrides)
+        : this(preset, locations, loadPluginsFromWorkdir, portOverrides, offline: false)
     {
+    }
+
+    internal ACServerConfiguration(string? preset, ConfigurationLocations locations, bool loadPluginsFromWorkdir, PortOverrides? portOverrides, bool offline)
+    {
+        Offline = offline;
         Preset = preset;
         BaseFolder = locations.ConfigurationDirectory;
         LoadPluginsFromWorkdir = loadPluginsFromWorkdir;
@@ -72,6 +81,9 @@ public partial class ACServerConfiguration
         // Schema and reference configuration are written by generate-config only, not at every startup
         LoadExtraConfig(locations.ExtraCfgPath, ConfigurationSchemaGenerator.ExtraCfgSchemaPath());
 
+        if (Offline)
+            ValidateOfflineConfiguration();
+
         CSPTrackOptions = CSPTrackOptions.Parse(Server.Track, Extra.MinimumCSPVersion);
         Server.Track = CSPTrackOptions.ToString();
 
@@ -87,6 +99,15 @@ public partial class ACServerConfiguration
 
         var validator = new ACServerConfigurationValidator();
         validator.ValidateAndThrow(this);
+    }
+
+    private void ValidateOfflineConfiguration()
+    {
+        if (Server.RegisterToLobby || Extra.UseSteamAuth || Extra.EnableUPnP == true || Extra.LokiSettings != null)
+            throw new ConfigurationException("Offline mode requires REGISTER_TO_LOBBY=0, UseSteamAuth: false, UPnP off and no LokiSettings.");
+
+        if (Extra.EnablePlugins is { Count: > 0 } || LoadPluginsFromWorkdir)
+            throw new ConfigurationException("Offline mode requires an empty EnablePlugins list and no --plugins-from-workdir.");
     }
 
     private ServerConfiguration LoadServerConfiguration(string path, PortOverrides? portOverrides)

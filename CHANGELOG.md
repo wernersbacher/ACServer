@@ -9,6 +9,7 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
   release stays compatible with ACPitwall, a change of the Steward bridge protocol needs a new major version
   (`release.ps1` refuses it otherwise).
 - `ScheduledWeatherPlugin` supports weather per session (`Sessions`: start weather and steps from each session start)
+- `--offline` runs a loopback-only server for local testing. `dev/offline-load-test.ps1` runs a five-minute single-driver smoke test with local checksums and UDP position verification.
 
 ## v1.4.0 (2026-12-10)
 

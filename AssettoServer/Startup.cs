@@ -59,7 +59,9 @@ public class Startup
     {
         builder.RegisterInstance(_configuration);
         builder.RegisterInstance(_loader);
-        var stewardship = StewardAdjudicationBridge.FromEnvironment();
+        var stewardship = _configuration.Offline
+            ? new StewardAdjudicationBridge(null, null, null)
+            : StewardAdjudicationBridge.FromEnvironment();
         builder.RegisterInstance(stewardship);
         
         // Services are started sequentially, some services depend on others so order is important
