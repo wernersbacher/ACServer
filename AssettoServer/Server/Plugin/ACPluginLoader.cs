@@ -34,6 +34,11 @@ public class ACPluginLoader
 
     private void ScanDirectory(string path)
     {
+        if (!Directory.Exists(path))
+        {
+            return;
+        }
+
         foreach (string dir in Directory.GetDirectories(path))
         {
             string dirName = Path.GetFileName(dir);
