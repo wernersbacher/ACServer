@@ -7,7 +7,7 @@ using AssettoServer.Shared.Network.Http.Responses;
 namespace AssettoServer.LoadTest;
 
 internal sealed record RunOptions(IPEndPoint Http, ushort? TcpPort, ushort? UdpPort, int Bots, TimeSpan Duration,
-    string ContentRoot, string? Car, string Password, ushort? ObserverPort);
+    string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive);
 
 internal static class LoadTestRun
 {
@@ -54,12 +54,18 @@ internal static class LoadTestRun
         var drivers = new List<BotClient>(options.Bots);
         try
         {
+            TrackLap? lap = null;
             for (int i = 0; i < cars.Length; i++)
             {
                 var driver = new BotClient(i + 1);
                 drivers.Add(driver);
                 await driver.ConnectAsync(options.Http.Address, tcpPort, udpPort, cars[i], content,
                     options.Password, features, options.UdpPort == null, stop.Token);
+                if (options.Drive)
+                {
+                    lap ??= TrackLap.Load(options.ContentRoot, driver.TrackName, driver.TrackConfig);
+                    driver.UseLap(lap, (i + 0.5) / cars.Length);
+                }
             }
 
             await Task.WhenAll(drivers.Select(driver => DriveAsync(driver, options, observer, stop)));

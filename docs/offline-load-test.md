@@ -12,7 +12,9 @@ dotnet run --project AssettoServer.LoadTest -- --server 203.0.113.10 --http-port
 
 An AssettoServer instance with `UseSteamAuth: false` accepts a regular join with a driver identifier and the server password, when set. The test uses distinct synthetic driver identifiers. A server that advertises `STEAM_TICKET` requires real Steam session tickets, which this test client does not provide.
 
-The probe connects up to 40 drivers sequentially to the selected IP and runs them concurrently at the server's advertised send rate. Each driver sends a stationary position and receives peer updates and WeatherFX packets. The output shows each driver's slot, send rate, received position packets and pongs. It measures the connection and position paths. Race laps, driving physics and rendering are outside this probe.
+The probe connects up to 40 drivers sequentially to the selected IP and runs them concurrently at the server's advertised send rate. By default each driver sends a stationary position and receives peer updates and WeatherFX packets. The output shows each driver's slot, send rate, received position packets and pongs. It measures the connection and position paths. Race laps, driving physics and rendering are outside this probe, so the default run may be removed by AFK moderation after a few minutes.
+
+Pass `--drive` to move the drivers along the selected track's `ai/fast_lane.ai`. They follow its speed profile with interpolated position, velocity and rotation and send changing gas, steering, gear and brake-light state. This keeps the cars visible and active for longer runs and exercises the relay with moving cars, but it is still a kinematic path follower, not a physics simulation.
 
 ## Loopback fixture
 

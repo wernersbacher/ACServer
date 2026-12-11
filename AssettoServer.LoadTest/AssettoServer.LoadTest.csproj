@@ -9,5 +9,6 @@
     <ItemGroup>
         <PackageReference Include="System.CommandLine" />
         <ProjectReference Include="..\AssettoServer.Shared\AssettoServer.Shared.csproj" />
+        <ProjectReference Include="..\FastLaneUtils\FastLaneUtils.csproj" />
     </ItemGroup>
 </Project>

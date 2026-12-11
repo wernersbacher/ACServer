@@ -15,9 +15,10 @@ var content = new Option<DirectoryInfo>("--content") { DefaultValueFactory = _ =
 var car = new Option<string?>("--car") { Description = "Only use open slots of this car model" };
 var password = new Option<string?>("--password") { Description = "Server join password (or set ASSETTOSERVER_LOADTEST_PASSWORD)" };
 var observePort = new Option<ushort?>("--observe-port") { Description = "Local UDP plugin destination port to verify positions" };
+var drive = new Option<bool>("--drive") { Description = "Drive along the track's ai/fast_lane.ai instead of standing still" };
 var command = new RootCommand("Run simulated Assetto Corsa drivers against one AssettoServer instance you operate")
 {
-    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort
+    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort, drive
 };
 
 command.Validators.Add(result =>
@@ -47,7 +48,8 @@ command.SetAction(async (result, cancellationToken) =>
         var target = new IPEndPoint(IPAddress.Parse(result.GetValue(server) ?? loopbackAddress), result.GetValue(httpPort) ?? 8081);
         var options = new RunOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), result.GetValue(bots) ?? 1,
             TimeSpan.FromSeconds(result.GetValue(duration) ?? 60), result.GetValue(content)?.FullName ?? Environment.CurrentDirectory, result.GetValue(car),
-            result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "", result.GetValue(observePort));
+            result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "", result.GetValue(observePort),
+            result.GetValue(drive));
         await LoadTestRun.RunAsync(options, cancellationToken);
         return 0;
     }

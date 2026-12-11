@@ -13,7 +13,9 @@ namespace AssettoServer.LoadTest;
 internal sealed class BotClient(int number) : IDisposable
 {
     internal const uint CspVersion = 4293;
-    private readonly Vector3 _position = new(1 + (number - 1) * 5, 0, 1);
+    private Vector3 _position = new(1 + (number - 1) * 5, 0, 1);
+    private TrackLap? _lap;
+    private double _lapDistance;
     private readonly string _name = $"Load Test {number:D2}";
     private readonly TcpClient _tcp = new(AddressFamily.InterNetwork) { NoDelay = true };
     private readonly Socket _udp = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -31,6 +33,15 @@ internal sealed class BotClient(int number) : IDisposable
     private long _lastObservedPositionMs;
     private bool _welcomed;
     private HandshakeResponse _handshake = null!;
+
+    public string TrackName => _handshake.TrackName;
+    public string TrackConfig => _handshake.TrackConfig;
+
+    public void UseLap(TrackLap lap, double startFraction)
+    {
+        _lap = lap;
+        _lapDistance = Math.Clamp(startFraction, 0d, 1d) * lap.Length;
+    }
 
     public async Task ConnectAsync(IPAddress address, ushort tcpPort, ushort udpPort, string car, LocalContent content,
         string password, string features, bool useAdvertisedUdpPort, CancellationToken cancellationToken)
@@ -148,7 +159,14 @@ internal sealed class BotClient(int number) : IDisposable
             Console.WriteLine($"Positions verified on local UDP plugin feed: {_observedPositions}.");
     }
 
-    private async Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
+    private Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
+    {
+        return _lap is { } lap
+            ? SendLapPositionsAsync(socket, rate, started, duration, phase, lap, token)
+            : SendStationaryPositionsAsync(socket, rate, started, duration, phase, token);
+    }
+
+    private async Task SendStationaryPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
     {
         await Task.Delay(phase, token);
         var buffer = new byte[64];
@@ -162,6 +180,67 @@ internal sealed class BotClient(int number) : IDisposable
             await timer.WaitForNextTickAsync(token);
         } while (Stopwatch.GetElapsedTime(started) < duration);
     }
+
+    private async Task SendLapPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, TrackLap lap,
+        CancellationToken token)
+    {
+        await Task.Delay(phase, token);
+        var buffer = new byte[64];
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1d / rate));
+        float speed = lap.Sample(_lapDistance).SpeedMs;
+        double previous = 0;
+        do
+        {
+            double now = Stopwatch.GetElapsedTime(started).TotalSeconds;
+            float dt = (float)Math.Max(0d, now - previous);
+            previous = now;
+
+            var sample = lap.Sample(_lapDistance);
+            float maxChange = (sample.SpeedMs > speed ? 9f : 18f) * dt;
+            speed = MathF.Abs(sample.SpeedMs - speed) <= maxChange
+                ? sample.SpeedMs
+                : speed + MathF.Sign(sample.SpeedMs - speed) * maxChange;
+            _lapDistance += speed * dt;
+
+            var ahead = lap.Sample(_lapDistance + 5d);
+            float turn = MathF.Atan2(ahead.Tangent.X * sample.Tangent.Z - ahead.Tangent.Z * sample.Tangent.X,
+                Vector3.Dot(ahead.Tangent, sample.Tangent));
+            var rotation = new Vector3(
+                MathF.Atan2(sample.Tangent.Z, sample.Tangent.X) - MathF.PI / 2f,
+                (MathF.Atan2(new Vector2(sample.Tangent.Z, sample.Tangent.X).Length(), sample.Tangent.Y) - MathF.PI / 2f) * -1f,
+                sample.Camber);
+            byte tyreSpeed = EncodeTyreAngularSpeed(speed);
+            var flags = sample.Brake > 0.05f || sample.SpeedMs < speed ? CarStatusFlags.BrakeLightsOn : 0;
+            byte steerAngle = (byte)Math.Clamp(MathF.Round(127f + turn * 80f), 0f, 254f);
+
+            _position = sample.Position;
+            var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
+                sample.Position, rotation, sample.Tangent * speed,
+                tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, 127, EngineRpm(speed), Gear(speed), flags, 0,
+                (byte)Math.Clamp(MathF.Round(sample.Gas * 255f), 0f, 255f), sample.Normalized);
+            await SendUdpAsync(socket, buffer, position, token);
+            _positionsSent++;
+            await timer.WaitForNextTickAsync(token);
+        } while (Stopwatch.GetElapsedTime(started) < duration);
+    }
+
+    private static byte EncodeTyreAngularSpeed(float speedMs)
+    {
+        float tyreAngularSpeed = speedMs / (MathF.PI * 0.66f) * 6f;
+        return (byte)(Math.Clamp(MathF.Round(MathF.Log10(tyreAngularSpeed + 1f) * 20f) * Math.Sign(tyreAngularSpeed), -100f, 154f) + 100f);
+    }
+
+    private static byte Gear(float speedMs) => speedMs switch
+    {
+        < 15f => 1,
+        < 30f => 2,
+        < 50f => 3,
+        < 70f => 4,
+        < 90f => 5,
+        _ => 6
+    };
+
+    private static ushort EngineRpm(float speedMs) => (ushort)Math.Clamp(1000f + speedMs * 3.6f * 35f, 1000f, 8500f);
 
     private async Task ReadServerTcpAsync(NetworkStream stream, byte sessionId, CancellationToken token)
     {
