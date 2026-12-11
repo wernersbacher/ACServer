@@ -16,6 +16,8 @@ The probe connects up to 40 drivers sequentially to the selected IP and runs the
 
 Pass `--drive` to move the drivers along the selected track's `ai/fast_lane.ai`. They follow its speed profile with interpolated position, velocity and rotation and send changing gas, steering, gear and brake-light state. This keeps the cars visible and active for longer runs and exercises the relay with moving cars, but it is still a kinematic path follower, not a physics simulation.
 
+Servers run by ACPitwall can require its Steward client app. The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: ACPitwall shuts a driver out for the rest of the session after three missing-app kicks.
+
 ## Loopback fixture
 
 Run this from the checkout in PowerShell 7 with the repository's .NET SDK and NuGet packages already installed locally.

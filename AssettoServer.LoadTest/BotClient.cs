@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Numerics;
+using System.Text;
+using System.Text.Json;
 using AssettoServer.Shared.Network.Packets;
 using AssettoServer.Shared.Network.Packets.Incoming;
 using AssettoServer.Shared.Network.Packets.Outgoing;
@@ -17,9 +19,15 @@ internal sealed class BotClient(int number) : IDisposable
     private TrackLap? _lap;
     private double _lapDistance;
     private readonly string _name = $"Load Test {number:D2}";
+    // A fresh GUID per run: ACPitwall shuts a GUID out for the rest of the session after repeated failed app
+    // handshakes, so reusing fixed IDs would keep every later test run out.
+    private readonly ulong _guid = (ulong)Random.Shared.NextInt64(1, long.MaxValue);
     private readonly TcpClient _tcp = new(AddressFamily.InterNetwork) { NoDelay = true };
     private readonly Socket _udp = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private CancellationTokenSource? _heartbeatStop;
+    private int _stewardHeartbeats;
     private readonly byte[] _tcpReceiveBuffer = new byte[ushort.MaxValue + 2];
     private readonly byte[] _tcpSendBuffer = new byte[ushort.MaxValue + 2];
     private int _tcpPackets;
@@ -70,7 +78,7 @@ internal sealed class BotClient(int number) : IDisposable
         await SendTcpAsync(stream, new HandshakeRequest
         {
             ClientVersion = 202,
-            Guid = (ulong)number,
+            Guid = _guid,
             Name = _name,
             Team = "",
             Nation = "",
@@ -155,6 +163,8 @@ internal sealed class BotClient(int number) : IDisposable
         Console.WriteLine($"{_name}: {elapsed.TotalSeconds:F1} s, {_positionsSent} positions sent ({_positionsSent / elapsed.TotalSeconds:F2} Hz), {_tcpPackets} TCP and {_udpPackets} UDP packets received ({_peerPositionPackets} position, {_weatherPackets} WeatherFX), {_pongs} pongs.");
         if (_cspHandshakeAnswered)
             Console.WriteLine($"{_name}: CSP handshake answered with version {CspVersion}.");
+        if (_stewardHeartbeats > 0)
+            Console.WriteLine($"{_name}: {_stewardHeartbeats} steward heartbeats sent.");
         if (observer != null)
             Console.WriteLine($"Positions verified on local UDP plugin feed: {_observedPositions}.");
     }
@@ -250,27 +260,156 @@ internal sealed class BotClient(int number) : IDisposable
             _tcpPackets++;
             var id = reader.Read<ACServerProtocol>();
             if (id == ACServerProtocol.KickCar && reader.Read<byte>() == sessionId)
-                throw new IOException($"The server kicked the bot ({reader.Read<KickReason>()}).");
+            {
+                throw new IOException(
+                    $"The server kicked the bot ({reader.Read<KickReason>()}) after {_clock.Elapsed.TotalSeconds:F0} s.");
+            }
+
             if (id == ACServerProtocol.CarDisconnected && reader.Read<byte>() == sessionId)
                 throw new IOException("The server disconnected the bot.");
 
             if (id == ACServerProtocol.WelcomeMessage)
                 _welcomed = true;
 
-            if (id == ACServerProtocol.Extended && reader.Read<CSPMessageTypeTcp>() == CSPMessageTypeTcp.ClientMessage)
+            if (id == ACServerProtocol.Chat)
             {
-                reader.Read<byte>(); // Sender session ID on server-to-client messages
-                if (reader.Read<CSPClientMessageType>() != CSPClientMessageType.HandshakeIn)
-                    continue;
-
-                uint minimumVersion = reader.Read<uint>();
-                bool requiresWeatherFx = reader.Read<bool>();
-                if (minimumVersion > CspVersion)
-                    throw new IOException($"{_name}: the test client supports CSP handshake version {CspVersion}, server requires {minimumVersion}.");
-
-                await SendTcpAsync(stream, new CSPHandshakeOut { Version = CspVersion, IsWeatherFxActive = requiresWeatherFx }, token);
-                _cspHandshakeAnswered = true;
+                var chat = reader.ReadPacket<ChatMessage>();
+                if (chat.Message.StartsWith("ACPW-STEWARD ", StringComparison.Ordinal))
+                {
+                    await AnswerStewardHandshakeAsync(chat.Message, token);
+                }
+                else
+                {
+                    Console.WriteLine($"{_name}: chat from slot {chat.SessionId}: {chat.Message}");
+                }
             }
+            else if (id == ACServerProtocol.Extended)
+            {
+                var messageType = reader.Read<CSPMessageTypeTcp>();
+                if (messageType == CSPMessageTypeTcp.KickBanMessage)
+                {
+                    uint length = reader.Read<uint>();
+                    int available = Math.Min((int)length, reader.Buffer.Length - reader.ReadPosition);
+                    string message = Encoding.UTF8.GetString(reader.Buffer.Slice(reader.ReadPosition, available).Span);
+                    Console.WriteLine($"{_name}: server kick message: {message}");
+                }
+                else if (messageType == CSPMessageTypeTcp.ClientMessage)
+                {
+                    reader.Read<byte>(); // Sender session ID on server-to-client messages
+                    if (reader.Read<CSPClientMessageType>() != CSPClientMessageType.HandshakeIn)
+                        continue;
+
+                    uint minimumVersion = reader.Read<uint>();
+                    bool requiresWeatherFx = reader.Read<bool>();
+                    if (minimumVersion > CspVersion)
+                        throw new IOException($"{_name}: the test client supports CSP handshake version {CspVersion}, server requires {minimumVersion}.");
+
+                    await SendTcpAsync(stream, new CSPHandshakeOut { Version = CspVersion, IsWeatherFxActive = requiresWeatherFx }, token);
+                    _cspHandshakeAnswered = true;
+                }
+            }
+        }
+    }
+
+    private async Task AnswerStewardHandshakeAsync(string message, CancellationToken token)
+    {
+        string[] parts = message.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        const string helloPath = "/api/steward/hello";
+        if (parts.Length < 4 || parts[0] != "ACPW-STEWARD" || parts[1] != "1"
+            || !Uri.TryCreate(parts[2], UriKind.Absolute, out var helloUrl)
+            || !helloUrl.AbsolutePath.EndsWith(helloPath, StringComparison.Ordinal))
+        {
+            Console.WriteLine($"{_name}: ignored an invalid steward handshake: {message}");
+            return;
+        }
+
+        try
+        {
+            using var response = await Http.PostAsync(helloUrl, StewardForm("nonce", parts[3]), token);
+            string body = await response.Content.ReadAsStringAsync(token);
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"{_name}: steward hello failed (HTTP {(int)response.StatusCode}): {body}");
+                return;
+            }
+
+            string? stewardToken = null;
+            int heartbeatSeconds = 10;
+            try
+            {
+                using var json = JsonDocument.Parse(body);
+                if (json.RootElement.TryGetProperty("token", out var tokenElement))
+                    stewardToken = tokenElement.GetString();
+                if (json.RootElement.TryGetProperty("heartbeatSeconds", out var secondsElement)
+                    && secondsElement.TryGetInt32(out int seconds) && seconds > 0)
+                    heartbeatSeconds = seconds;
+            }
+            catch (JsonException)
+            {
+                Console.WriteLine($"{_name}: steward hello returned an unexpected answer: {body}");
+                return;
+            }
+
+            if (string.IsNullOrEmpty(stewardToken))
+            {
+                Console.WriteLine($"{_name}: steward hello returned no token: {body}");
+                return;
+            }
+
+            _heartbeatStop?.Cancel();
+            _heartbeatStop?.Dispose();
+            _heartbeatStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            string heartbeatUrl = parts[2][..^helloPath.Length] + "/api/steward/heartbeat";
+            _ = SendStewardHeartbeatsAsync(stewardToken, heartbeatUrl, heartbeatSeconds, _heartbeatStop.Token);
+            Console.WriteLine($"{_name}: steward app handshake accepted, heartbeat every {heartbeatSeconds} s.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"{_name}: steward hello failed: {ex.Message}");
+        }
+    }
+
+    private static FormUrlEncodedContent StewardForm(string name, string value) =>
+        new(new Dictionary<string, string>
+        {
+            [name] = value,
+            ["cutReports"] = "0",
+            ["driveThrough"] = "1"
+        });
+
+    private async Task SendStewardHeartbeatsAsync(string stewardToken, string url, int heartbeatSeconds, CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(Math.Max(2d, heartbeatSeconds / 2d)));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                using var response = await Http.PostAsync(url, StewardForm("token", stewardToken), token);
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    Console.WriteLine($"{_name}: the steward token expired; waiting for a new handshake.");
+                    return;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    Console.WriteLine($"{_name}: steward heartbeat failed (HTTP {(int)response.StatusCode}).");
+                    continue;
+                }
+
+                _stewardHeartbeats++;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"{_name}: steward heartbeat failed: {ex.Message}");
         }
     }
 
@@ -353,6 +492,8 @@ internal sealed class BotClient(int number) : IDisposable
 
     public void Dispose()
     {
+        _heartbeatStop?.Cancel();
+        _heartbeatStop?.Dispose();
         _udp.Dispose();
         _tcp.Dispose();
     }
