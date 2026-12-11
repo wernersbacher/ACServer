@@ -227,7 +227,7 @@ try {
     if ($DryRun) {
         Write-Host ''
         Write-Host "Dry run: built ${Image}:$Version locally; nothing committed, tagged, pushed or pinned." -ForegroundColor Green
-        Write-Host "  try it: docker volume create as-try; docker run --rm --read-only --network none --cap-drop ALL -v as-try:/target ${Image}:$Version"
+        Write-Host "  look into it: docker create --name as-try ${Image}:$Version x; docker cp as-try:/opt/assettoserver/VERSION -; docker rm as-try"
         return
     }
 
