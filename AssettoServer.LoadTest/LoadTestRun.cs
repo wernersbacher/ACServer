@@ -7,7 +7,7 @@ using AssettoServer.Shared.Network.Http.Responses;
 namespace AssettoServer.LoadTest;
 
 internal sealed record RunOptions(IPEndPoint Http, ushort? TcpPort, ushort? UdpPort, int Bots, TimeSpan Duration,
-    string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive);
+    string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive, bool Spread, bool Roam);
 
 internal static class LoadTestRun
 {
@@ -55,6 +55,8 @@ internal static class LoadTestRun
         try
         {
             TrackLap? lap = null;
+            IDrivePath[]? routes = null;
+            SpawnPose[]? spawns = null;
             for (int i = 0; i < cars.Length; i++)
             {
                 var driver = new BotClient(i + 1);
@@ -64,8 +66,32 @@ internal static class LoadTestRun
                 if (options.Drive)
                 {
                     lap ??= TrackLap.Load(options.ContentRoot, driver.TrackName, driver.TrackConfig);
-                    driver.UseLap(lap, (i + 0.5) / cars.Length);
+                    driver.UsePath(lap, (i + 0.5) / cars.Length * lap.Length);
                 }
+                else if (options.Roam)
+                {
+                    if (routes == null)
+                    {
+                        var network = RoamNetwork.Load(options.ContentRoot, driver.TrackName, driver.TrackConfig);
+                        routes = network.BuildRoutes(cars.Length);
+                        Console.WriteLine($"Roam network: {network.SplineCount} splines, {network.PointCount} points, "
+                                          + $"{network.JunctionCount} junctions.");
+                    }
+
+                    driver.UsePath(routes[i], 0d);
+                }
+                else if (options.Spread)
+                {
+                    spawns ??= SpawnField.Build(options.ContentRoot, driver.TrackName, driver.TrackConfig, cars.Length);
+                    driver.UseSpawn(spawns[i]);
+                }
+            }
+
+            if (spawns is { Length: > 0 })
+            {
+                float minX = spawns.Min(p => p.Position.X), maxX = spawns.Max(p => p.Position.X);
+                float minZ = spawns.Min(p => p.Position.Z), maxZ = spawns.Max(p => p.Position.Z);
+                Console.WriteLine($"Spawn field: {spawns.Length} drivers between X {minX:F0}..{maxX:F0} and Z {minZ:F0}..{maxZ:F0}.");
             }
 
             await Task.WhenAll(drivers.Select(driver => DriveAsync(driver, options, observer, stop)));

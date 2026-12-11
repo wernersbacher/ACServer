@@ -9,16 +9,18 @@ var server = new Option<string>("--server") { DefaultValueFactory = _ => loopbac
 var httpPort = new Option<ushort?>("--http-port") { Description = "Server HTTP port (loopback default: 8081)" };
 var tcpPort = new Option<ushort?>("--tcp-port") { Description = "Server game TCP port (loopback default: /INFO)" };
 var udpPort = new Option<ushort?>("--udp-port") { Description = "Server game UDP port (loopback default: /INFO)" };
-var bots = new Option<int?>("--bots") { DefaultValueFactory = _ => 1, Description = "Number of simulated drivers (1–40)" };
+var bots = new Option<int?>("--bots") { DefaultValueFactory = _ => 1, Description = "Number of simulated drivers (1–63)" };
 var duration = new Option<int?>("--duration") { DefaultValueFactory = _ => 60, Description = "Run duration in seconds after all drivers connect" };
 var content = new Option<DirectoryInfo>("--content") { DefaultValueFactory = _ => new DirectoryInfo("."), Description = "Local Assetto Corsa root containing content/ and system/" };
 var car = new Option<string?>("--car") { Description = "Only use open slots of this car model" };
 var password = new Option<string?>("--password") { Description = "Server join password (or set ASSETTOSERVER_LOADTEST_PASSWORD)" };
 var observePort = new Option<ushort?>("--observe-port") { Description = "Local UDP plugin destination port to verify positions" };
 var drive = new Option<bool>("--drive") { Description = "Drive along the track's ai/fast_lane.ai instead of standing still" };
+var spread = new Option<bool>("--spread") { Description = "Place stationary drivers in groups along the track's AI splines (ai/fast_lane.ai or fast_lane.aip), e.g. for freeroam maps" };
+var roam = new Option<bool>("--roam") { Description = "Drive in groups along the track's AI spline network (fast_lane.aip), following ConnectEnd links and junctions like server traffic" };
 var command = new RootCommand("Run simulated Assetto Corsa drivers against one AssettoServer instance you operate")
 {
-    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort, drive
+    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort, drive, spread, roam
 };
 
 command.Validators.Add(result =>
@@ -31,8 +33,12 @@ command.Validators.Add(result =>
     else if (!IPAddress.IsLoopback(address) && (result.GetValue(httpPort) == null || result.GetValue(tcpPort) == null || result.GetValue(udpPort) == null))
         result.AddError("Set --http-port, --tcp-port and --udp-port explicitly for a remote server.");
     int count = result.GetValue(bots) ?? 1;
-    if (count is < 1 or > 40)
-        result.AddError("--bots must be between 1 and 40.");
+    if (count is < 1 or > 63)
+        result.AddError("--bots must be between 1 and 63.");
+    if (result.GetValue(drive) && result.GetValue(spread))
+        result.AddError("--drive and --spread cannot be combined.");
+    if (result.GetValue(roam) && (result.GetValue(drive) || result.GetValue(spread)))
+        result.AddError("--roam cannot be combined with --drive or --spread.");
     if (result.GetValue(observePort).HasValue && (count != 1 || address == null || !IPAddress.IsLoopback(address)))
         result.AddError("--observe-port is for the single-driver loopback test.");
     if ((result.GetValue(duration) ?? 60) <= 0)
@@ -49,7 +55,7 @@ command.SetAction(async (result, cancellationToken) =>
         var options = new RunOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), result.GetValue(bots) ?? 1,
             TimeSpan.FromSeconds(result.GetValue(duration) ?? 60), result.GetValue(content)?.FullName ?? Environment.CurrentDirectory, result.GetValue(car),
             result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "", result.GetValue(observePort),
-            result.GetValue(drive));
+            result.GetValue(drive), result.GetValue(spread), result.GetValue(roam));
         await LoadTestRun.RunAsync(options, cancellationToken);
         return 0;
     }

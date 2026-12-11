@@ -16,8 +16,9 @@ internal sealed class BotClient(int number) : IDisposable
 {
     internal const uint CspVersion = 4293;
     private Vector3 _position = new(1 + (number - 1) * 5, 0, 1);
-    private TrackLap? _lap;
-    private double _lapDistance;
+    private Vector3 _stationaryRotation;
+    private IDrivePath? _path;
+    private double _pathDistance;
     private readonly string _name = $"Load Test {number:D2}";
     // A fresh GUID per run: ACPitwall shuts a GUID out for the rest of the session after repeated failed app
     // handshakes, so reusing fixed IDs would keep every later test run out.
@@ -45,10 +46,16 @@ internal sealed class BotClient(int number) : IDisposable
     public string TrackName => _handshake.TrackName;
     public string TrackConfig => _handshake.TrackConfig;
 
-    public void UseLap(TrackLap lap, double startFraction)
+    public void UsePath(IDrivePath path, double startDistance)
     {
-        _lap = lap;
-        _lapDistance = Math.Clamp(startFraction, 0d, 1d) * lap.Length;
+        _path = path;
+        _pathDistance = Math.Max(0d, startDistance);
+    }
+
+    public void UseSpawn(SpawnPose spawn)
+    {
+        _position = spawn.Position;
+        _stationaryRotation = spawn.Rotation;
     }
 
     public async Task ConnectAsync(IPAddress address, ushort tcpPort, ushort udpPort, string car, LocalContent content,
@@ -171,8 +178,8 @@ internal sealed class BotClient(int number) : IDisposable
 
     private Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
     {
-        return _lap is { } lap
-            ? SendLapPositionsAsync(socket, rate, started, duration, phase, lap, token)
+        return _path is { } path
+            ? SendPathPositionsAsync(socket, rate, started, duration, phase, path, token)
             : SendStationaryPositionsAsync(socket, rate, started, duration, phase, token);
     }
 
@@ -184,20 +191,20 @@ internal sealed class BotClient(int number) : IDisposable
         do
         {
             var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
-                _position, Vector3.Zero, Vector3.Zero, 0, 0, 0, 0, 0, 0, 0, 0, default, 0, 0, 0);
+                _position, _stationaryRotation, Vector3.Zero, 0, 0, 0, 0, 127, 127, 0, 0, default, 0, 0, 0);
             await SendUdpAsync(socket, buffer, position, token);
             _positionsSent++;
             await timer.WaitForNextTickAsync(token);
         } while (Stopwatch.GetElapsedTime(started) < duration);
     }
 
-    private async Task SendLapPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, TrackLap lap,
+    private async Task SendPathPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, IDrivePath path,
         CancellationToken token)
     {
         await Task.Delay(phase, token);
         var buffer = new byte[64];
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1d / rate));
-        float speed = lap.Sample(_lapDistance).SpeedMs;
+        float speed = path.Sample(_pathDistance).SpeedMs;
         double previous = 0;
         do
         {
@@ -205,14 +212,14 @@ internal sealed class BotClient(int number) : IDisposable
             float dt = (float)Math.Max(0d, now - previous);
             previous = now;
 
-            var sample = lap.Sample(_lapDistance);
-            float maxChange = (sample.SpeedMs > speed ? 9f : 18f) * dt;
+            var sample = path.Sample(_pathDistance);
+            float maxChange = (sample.SpeedMs > speed ? 3f : 8.5f) * dt;
             speed = MathF.Abs(sample.SpeedMs - speed) <= maxChange
                 ? sample.SpeedMs
                 : speed + MathF.Sign(sample.SpeedMs - speed) * maxChange;
-            _lapDistance += speed * dt;
+            _pathDistance += speed * dt;
 
-            var ahead = lap.Sample(_lapDistance + 5d);
+            var ahead = path.Sample(_pathDistance + 5d);
             float turn = MathF.Atan2(ahead.Tangent.X * sample.Tangent.Z - ahead.Tangent.Z * sample.Tangent.X,
                 Vector3.Dot(ahead.Tangent, sample.Tangent));
             var rotation = new Vector3(
@@ -226,7 +233,7 @@ internal sealed class BotClient(int number) : IDisposable
             _position = sample.Position;
             var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
                 sample.Position, rotation, sample.Tangent * speed,
-                tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, 127, EngineRpm(speed), Gear(speed), flags, 0,
+                tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, steerAngle, EngineRpm(speed), Gear(speed), flags, 0,
                 (byte)Math.Clamp(MathF.Round(sample.Gas * 255f), 0f, 255f), sample.Normalized);
             await SendUdpAsync(socket, buffer, position, token);
             _positionsSent++;

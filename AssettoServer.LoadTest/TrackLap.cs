@@ -6,7 +6,13 @@ namespace AssettoServer.LoadTest;
 internal readonly record struct LapSample(Vector3 Position, Vector3 Tangent, float SpeedMs, float Gas, float Brake, float Camber,
     float Normalized);
 
-internal sealed class TrackLap
+/// <summary>A path that a simulated driver follows by advancing a distance along it.</summary>
+internal interface IDrivePath
+{
+    LapSample Sample(double distance);
+}
+
+internal sealed class TrackLap : IDrivePath
 {
     private readonly Vector3[] _positions;
     private readonly float[] _distances;

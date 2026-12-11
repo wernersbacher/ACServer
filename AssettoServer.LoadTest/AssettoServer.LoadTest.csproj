@@ -8,6 +8,7 @@
     </PropertyGroup>
     <ItemGroup>
         <PackageReference Include="System.CommandLine" />
+        <PackageReference Include="YamlDotNet" />
         <ProjectReference Include="..\AssettoServer.Shared\AssettoServer.Shared.csproj" />
         <ProjectReference Include="..\FastLaneUtils\FastLaneUtils.csproj" />
     </ItemGroup>

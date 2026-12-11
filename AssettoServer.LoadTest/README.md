@@ -10,6 +10,10 @@ Replace the example IP and ports with your own server's values. This run needs t
 
 By default the drivers stand still. Add `--drive` to follow the track's `ai/fast_lane.ai` at its speed profile, so the bots move along the racing line, send realistic position/velocity/rotation updates and keep AFK moderation from kicking them. The track must ship an AI line in the local content.
 
+For freeroam maps without `ai/fast_lane.ai`, add `--spread` instead: the drivers are placed on real roads in a few groups spread across the map, using the track's `fast_lane.aip` spline pack when present. Some groups are close together and some far apart, which makes the run visible on the live map while keeping the cars stationary.
+
+Add `--roam` to let those freeroam drivers actually drive. The probe reads the `fast_lane.aip` pack and follows its spline network with the server's traffic rules: `ConnectEnd` links, probabilistic junctions, cornering speed from each point's radius and braking lookahead. Drivers start in the same spread-out groups but with different top speeds, so they fan out instead of forming a convoy. Dead ends turn the car around instead of stopping it, which keeps every driver moving for the whole run. `--drive`, `--spread` and `--roam` are mutually exclusive.
+
 On a server that requires the ACPitwall Steward app, every driver answers the `ACPW-STEWARD` chat handshake and keeps its token alive with heartbeats, so the steward does not kick it. Each run connects with fresh driver IDs, because ACPitwall shuts a driver out for the rest of the session after repeated missing-app kicks.
 
 The probe uses a server with `UseSteamAuth: false`. If it has a join password, set `ASSETTOSERVER_LOADTEST_PASSWORD`.
