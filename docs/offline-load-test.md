@@ -20,6 +20,8 @@ Freeroam tracks often have no `ai/fast_lane.ai` and instead ship a `fast_lane.ai
 
 Add `--roam` to keep that grouping but let the cars drive the same spline network. The route follows `ConnectEnd` links and probabilistic junctions like the server's traffic AI, chooses a target speed from each spline point's radius with a braking lookahead, and sends matching steering, gas, brake and gear values. Each driver gets a slightly different top speed so the groups spread out; at a dead end a driver turns around rather than stopping. `--drive`, `--spread` and `--roam` cannot be combined.
 
+For running the server's real AI traffic on such a map, including where the `fast_lane.aip` must live on the server and how slot budgets work, see [freeroam-ai-traffic.md](freeroam-ai-traffic.md).
+
 Servers run by ACPitwall can require its Steward client app. The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: ACPitwall shuts a driver out for the rest of the session after three missing-app kicks.
 
 ## Loopback fixture
