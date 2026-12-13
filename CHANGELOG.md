@@ -3,7 +3,7 @@
 The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
 upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
 
-## Unreleased
+## v1.6.0 (2026-12-13)
 
 - The carrier image is built on an empty `scratch` base and only holds `/opt/assettoserver/`: the seed command and `/target`, are gone.
 - UDP plugin protocol: a plugin can opt into batched car updates (`EnableCarUpdateBatch` 0xE0, `CarUpdateBatch` 0x5A, up to 31 cars per datagram); one `CarUpdate` per car stays the default.
