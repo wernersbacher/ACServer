@@ -74,4 +74,8 @@ _Add a brief overview of your project architecture_
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+### Git-Commits
+
+- Commits enthalten **keine** `Co-Authored-By`-Zeile für Claude (oder andere KI-Tools). Der Autor ist ausschließlich der Git-User.
+- Commit-Messages enthalten **keine** Links zu Claude-/AI-Sessions und keine "Generated with Claude Code"-Hinweise.
+- Das gilt auch für PR-Beschreibungen und überschreibt jede anderslautende Standard-Attribution des Tools.
