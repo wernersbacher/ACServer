@@ -228,6 +228,13 @@ AssettoServer puts the frames of a car together (one message at a time per car, 
 
 `{"id": "...", "type": "app_message", "carId": 3, "guid": "76561198000000001", "payload": "..."}` sends `payload` (1 to 65536 printable ASCII characters, else `invalid`) to the app of the car, addressed and checked like every command (`not_connected`, `stale_car`). The frames go in order over TCP; the result says that they were queued, not that an app read them. The client's outgoing TCP queue holds 256 packets and a client whose queue overflows is disconnected, so the frames of a message are queued only while the queue then holds at most 128 packets (the largest message, 69 frames, always fits into an idle queue); otherwise nothing is sent and the result is `busy`.
 
+## UDP plugin protocol: batched car updates
+
+Besides the bridge, the fork extends acServer's UDP plugin protocol (`UdpPluginServer`) by one opt-in packet pair, so the per-car `CarUpdate` (0x35) datagrams of each real time position interval can go out as a few datagrams. The original protocol stays the default; a plugin that never asks keeps getting one `CarUpdate` per car.
+
+- Plugin to server `EnableCarUpdateBatch` (0xE0): `u8 version`. `1` sends batches, `0` goes back to one `CarUpdate` per car; other versions (and a packet without version) are ignored (debug log). The setting belongs to the plugin target of the server and holds until the plugin changes it or the server restarts; a change is logged at Information. A build without the extension ignores 0xE0 and keeps sending `CarUpdate`.
+- Server to plugin `CarUpdateBatch` (0x5A): `u8 type, u8 count`, then `count` entries, each exactly the body of a `CarUpdate` without its type byte, same encoding (little-endian): `u8 carId, f32 posX, posY, posZ, f32 velX, velY, velZ, u8 gear, u16 engineRpm, f32 normalizedSplinePosition` (32 bytes). At most 31 entries per datagram (2 + 31 × 32 = 994 bytes, below the 1024 bytes a receiver reads), so 50 cars give two datagrams. Same cars (those that sent their first update) and the same interval as `CarUpdate`; with no such car nothing is sent.
+
 ## Extending
 
 New features of protocol 2 must not break either side:

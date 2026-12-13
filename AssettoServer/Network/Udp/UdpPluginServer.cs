@@ -37,6 +37,7 @@ public class UdpPluginServer : BackgroundService
     private static ThreadLocal<byte[]> SendBuffer { get; } = new(() => new byte[4096]);
     private const byte RequiredProtocolVersion = 4;
     private volatile ushort _realtimePosInterval = 1000;
+    private readonly CarUpdateBatchMode _carUpdateBatch = new();
 
     public UdpPluginServer(
         SessionManager sessionManager,
@@ -98,19 +99,18 @@ public class UdpPluginServer : BackgroundService
                 }
 
                 long startTime = Stopwatch.GetTimestamp();
-                foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
+                if (_carUpdateBatch.Enabled)
                 {
-                    if (car.Client?.HasSentFirstUpdate == true)
+                    SendCarUpdateBatches();
+                }
+                else
+                {
+                    foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
                     {
-                        SendPacket(new CarUpdate
+                        if (car.Client?.HasSentFirstUpdate == true)
                         {
-                            SessionId = car.SessionId,
-                            Position = car.Status.Position,
-                            Velocity = car.Status.Velocity,
-                            Gear = car.Status.Gear,
-                            EngineRpm = car.Status.EngineRpm,
-                            NormalizedSplinePosition = car.Status.NormalizedPosition,
-                        });
+                            SendPacket(CarUpdateOf(car));
+                        }
                     }
                 }
                 int elapsed = (int)Stopwatch.GetElapsedTime(startTime).TotalMilliseconds;
@@ -210,6 +210,40 @@ public class UdpPluginServer : BackgroundService
         }
     }
 
+    private static CarUpdate CarUpdateOf(EntryCar car) => new()
+    {
+        SessionId = car.SessionId,
+        Position = car.Status.Position,
+        Velocity = car.Status.Velocity,
+        Gear = car.Status.Gear,
+        EngineRpm = car.Status.EngineRpm,
+        NormalizedSplinePosition = car.Status.NormalizedPosition,
+    };
+
+    private void SendCarUpdateBatches()
+    {
+        try
+        {
+            byte[] buffer = SendBuffer.Value!;
+            var batch = new CarUpdateBatch(buffer);
+            foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
+            {
+                if (car.Client?.HasSentFirstUpdate == true && batch.Add(CarUpdateOf(car)))
+                {
+                    Send(buffer, 0, batch.Complete());
+                }
+            }
+
+            int length = batch.Complete();
+            if (length > 0)
+                Send(buffer, 0, length);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Error sending {PacketName} to {Address}", nameof(CarUpdateBatch), _outAddress);
+        }
+    }
+
     private void OnReceived(byte[] buffer, int size)
     {
         try
@@ -234,6 +268,7 @@ public class UdpPluginServer : BackgroundService
                 case UdpPluginProtocol.Chat:
                 case UdpPluginProtocol.LapCompleted:
                 case UdpPluginProtocol.SessionInfo:
+                case UdpPluginProtocol.CarUpdateBatch:
                 {
                     Log.Warning("UdpPlugin: Received an outgoing packet with id {PacketId}", packetId);
                     break;
@@ -248,6 +283,11 @@ public class UdpPluginServer : BackgroundService
                     var packet = packetReader.ReadPacket<SetRealtimePositionInterval>();
                     _realtimePosInterval = packet.Interval;
                     Log.Debug("UdpPlugin: setting realtime position interval to {Interval} ms", _realtimePosInterval);
+                    break;
+                }
+                case UdpPluginProtocol.EnableCarUpdateBatch:
+                {
+                    _carUpdateBatch.Apply(buffer.AsSpan(1, size - 1));
                     break;
                 }
                 case UdpPluginProtocol.GetCarInfo:

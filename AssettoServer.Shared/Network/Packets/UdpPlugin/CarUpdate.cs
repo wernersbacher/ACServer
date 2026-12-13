@@ -15,6 +15,15 @@ public readonly record struct CarUpdate : IOutgoingNetworkPacket
     public void ToWriter(ref PacketWriter writer)
     {
         writer.Write((byte)UdpPluginProtocol.CarUpdate);
+        WriteBody(ref writer);
+    }
+
+    /// <summary>
+    /// The packet without its type byte (<see cref="CarUpdateBatch.EntrySize"/> bytes), also an entry of a
+    /// <see cref="CarUpdateBatch"/>.
+    /// </summary>
+    public void WriteBody(ref PacketWriter writer)
+    {
         writer.Write(SessionId);
         writer.Write(Position);
         writer.Write(Velocity);

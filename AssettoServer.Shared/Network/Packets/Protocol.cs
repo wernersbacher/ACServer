@@ -64,6 +64,7 @@ public enum UdpPluginProtocol : byte
     ClientFirstUpdate      = 0x3A,
     SessionInfo            = 0x3B,  // sent as a response to GetSessionInfo
     Error                  = 0x3C,
+    CarUpdateBatch         = 0x5A,  // fork: up to 31 CarUpdate bodies in one datagram, sent after EnableCarUpdateBatch 1
     LapCompleted           = 0x49,
     ClientEvent            = 0x82,
     SetRealtimePosInterval = 0xC8,
@@ -76,6 +77,7 @@ public enum UdpPluginProtocol : byte
     NextSession            = 0xCF,
     RestartSession         = 0xD0,
     AdminCommand           = 0xD1,
+    EnableCarUpdateBatch   = 0xE0,  // fork: u8 version, 1 = CarUpdateBatch, 0 = one CarUpdate per car (default)
 }
 
 public enum ClientEventType : byte
