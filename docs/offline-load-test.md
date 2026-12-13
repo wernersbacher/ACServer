@@ -22,7 +22,7 @@ Add `--roam` to keep that grouping but let the cars drive the same spline networ
 
 For running the server's real AI traffic on such a map, including where the `fast_lane.aip` must live on the server and how slot budgets work, see [freeroam-ai-traffic.md](freeroam-ai-traffic.md).
 
-Servers run by ACPitwall can require its Steward client app. The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: ACPitwall shuts a driver out for the rest of the session after three missing-app kicks.
+Servers can require a Steward client app (`ACPW-STEWARD` handshake). The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: the server shuts a driver out for the rest of the session after three missing-app kicks.
 
 ## Loopback fixture
 
@@ -36,6 +36,6 @@ The runner builds from the local NuGet cache, starts AssettoServer in a temporar
 
 `--offline` binds the server to IPv4 loopback, skips the IP geolocation lookup and remote track-parameter download, and disables the Steward HTTP bridge. An offline config must use `REGISTER_TO_LOBBY=0`, `UseSteamAuth: false`, an empty plugin list, no Loki sink, and no explicitly enabled UPnP. A configured UDP plugin destination must also be on loopback.
 
-The bot discovers the local TCP and UDP ports via `/INFO` and uses the server's advertised send rate. It checksums the fixture files, joins with protocol 202, negotiates the CSP custom position update path, answers the CSP handshake with version 4293 where requested, and responds to pings. The single-driver run also verifies the stationary test position independently on the UDP plugin feed used by the ACPitwall live map. An early disconnect or a missing observed position fails the corresponding run.
+The bot discovers the local TCP and UDP ports via `/INFO` and uses the server's advertised send rate. It checksums the fixture files, joins with protocol 202, negotiates the CSP custom position update path, answers the CSP handshake with version 4293 where requested, and responds to pings. The single-driver run also verifies the stationary test position independently on the UDP plugin feed used by a live map. An early disconnect or a missing observed position fails the corresponding run.
 
 For a local test with installed Assetto Corsa content, start `AssettoServer --offline` from the directory with your `cfg`, `content` and `system` directories, then run `dotnet run --project AssettoServer.LoadTest -- --http-port <port> --content <local AC root>`. If the track has no local `cfg/data_track_params.ini` entry, supply the parameters locally or set `IgnoreConfigurationErrors.MissingTrackParams` for the test.

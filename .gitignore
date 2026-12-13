@@ -374,3 +374,15 @@ out-win-*
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Local-only: agent tooling, issue tracker, personal notes, maintainer config
+.beads/
+.agents/
+.codex/
+.cursor/
+.claude/
+AGENTS.md
+CLAUDE.local.md
+todo.md
+internal/
+dev/release.env

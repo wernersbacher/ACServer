@@ -20,7 +20,7 @@ internal sealed class BotClient(int number) : IDisposable
     private IDrivePath? _path;
     private double _pathDistance;
     private readonly string _name = $"Load Test {number:D2}";
-    // A fresh GUID per run: ACPitwall shuts a GUID out for the rest of the session after repeated failed app
+    // A fresh GUID per run: a Steward-enabled server shuts a GUID out for the rest of the session after repeated failed app
     // handshakes, so reusing fixed IDs would keep every later test run out.
     private readonly ulong _guid = (ulong)Random.Shared.NextInt64(1, long.MaxValue);
     private readonly TcpClient _tcp = new(AddressFamily.InterNetwork) { NoDelay = true };

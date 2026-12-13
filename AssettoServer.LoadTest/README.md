@@ -14,7 +14,7 @@ For freeroam maps without `ai/fast_lane.ai`, add `--spread` instead: the drivers
 
 Add `--roam` to let those freeroam drivers actually drive. The probe reads the `fast_lane.aip` pack and follows its spline network with the server's traffic rules: `ConnectEnd` links, probabilistic junctions, cornering speed from each point's radius and braking lookahead. Drivers start in the same spread-out groups but with different top speeds, so they fan out instead of forming a convoy. Dead ends turn the car around instead of stopping it, which keeps every driver moving for the whole run. `--drive`, `--spread` and `--roam` are mutually exclusive.
 
-On a server that requires the ACPitwall Steward app, every driver answers the `ACPW-STEWARD` chat handshake and keeps its token alive with heartbeats, so the steward does not kick it. Each run connects with fresh driver IDs, because ACPitwall shuts a driver out for the rest of the session after repeated missing-app kicks.
+On a server that requires the Steward client app, every driver answers the `ACPW-STEWARD` chat handshake and keeps its token alive with heartbeats, so the steward does not kick it. Each run connects with fresh driver IDs, because the server shuts a driver out for the rest of the session after repeated missing-app kicks.
 
 The probe uses a server with `UseSteamAuth: false`. If it has a join password, set `ASSETTOSERVER_LOADTEST_PASSWORD`.
 

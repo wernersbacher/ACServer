@@ -1,11 +1,11 @@
 # Changelog
 
-The ACPitwall distribution of AssettoServer has its own version numbers (`v1.0.0` onwards), independent of
-upstream AssettoServer and of ACPitwall. Each version names the upstream commit it is based on.
+This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
+the upstream commit it is based on.
 
 ## v1.6.0 (2026-12-13)
 
-- The carrier image is built on an empty `scratch` base and only holds `/opt/assettoserver/`: the seed command and `/target`, are gone.
+- The carrier image is built on an empty `scratch` base and only holds `/opt/assettoserver/`: the seed command and `/target` are gone; other image builds copy the build with `COPY --from`.
 - UDP plugin protocol: a plugin can opt into batched car updates (`EnableCarUpdateBatch` 0xE0, `CarUpdateBatch` 0x5A, up to 31 cars per datagram); one `CarUpdate` per car stays the default.
 
 ## v1.5.1 (2026-12-10)
@@ -16,9 +16,8 @@ upstream AssettoServer and of ACPitwall. Each version names the upstream commit 
 
 ## v1.5.0 (2026-12-10)
 
-- Releases also tag the image with its major version (`:v1`), which consumers may pin: within a major version every
-  release stays compatible with ACPitwall, a change of the Steward bridge protocol needs a new major version
-  (`release.ps1` refuses it otherwise).
+- Releases also tag the image with its major version (`:v1`): within a major version every release stays
+  compatible, a change of the Steward bridge protocol needs a new major version (`release.ps1` refuses it otherwise)
 - `ScheduledWeatherPlugin` supports weather per session (`Sessions`: start weather and steps from each session start)
 - `--offline` runs a loopback-only server for local testing. `dev/offline-load-test.ps1` runs a five-minute single-driver smoke test with local checksums and UDP position verification.
 - `AssettoServer.LoadTest` runs a position-load probe with up to 40 drivers against an explicit server IP and game ports, including password joins and WeatherFX packet reception.

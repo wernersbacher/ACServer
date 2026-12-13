@@ -1,19 +1,17 @@
 <#
 .SYNOPSIS
-    Makes a release of the AssettoServer distribution: new version, changelog, git tag, carrier image built
-    locally and pushed to ghcr.io.
+    Makes a release of this distribution: tests, version, changelog, tag, carrier image, push.
 
 .DESCRIPTION
-
     1. checks: on master, no uncommitted changes to tracked files, not behind origin/master, Docker running, gh token
-       of wernersbacher with the scope write:packages (not in -DryRun)
+       of GITHUB_USER with the scope write:packages (not in -DryRun)
     2. tests: dotnet test of AssettoServer.Tests (Release), also in -DryRun, including the startup smoke test
        (ServerStartupSmokeTests); a failing test stops the release before anything is committed, tagged or built.
        The tests run on the working tree, with -DryRun including its uncommitted changes
     3. version: the newest v* tag bumped by -Bump (the first release is v1.0.0), or -Version. Only tags vX.Y.Z of
        this repository count; keep upstream's tags out of the clone (git config remote.upstream.tagOpt --no-tags).
-       The major version is the compatibility promise to consumers of the image, which pin only the major tag (:v1): a release
-       whose Steward bridge protocol differs from the previous release's must raise the major version
+       The major version is the compatibility promise to consumers of the image, which may pin only the major tag
+       (:v1): a release whose Steward bridge protocol differs from the previous release's must raise the major version
     4. CHANGELOG.md: the "## Unreleased" section becomes "## vX.Y.Z (date)" and is committed ("Release vX.Y.Z")
     5. annotated tag vX.Y.Z
     6. builds docker/acpitwall/Dockerfile from a clean checkout of the tag (git worktree), so uncommitted changes never
@@ -21,13 +19,17 @@
        Steward bridge protocol is read from StewardAdjudicationBridge.cs (PROTOCOL);
        tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z, the floating major tag :vX and :latest
     7. pushes the image tags, then master and the tag atomically to origin
-    8. with -Pin: writes the major tag vX into <consumer checkout>/<version pin file> (not
+    8. with -Pin: writes the major tag vX into <ACPITWALL_CHECKOUT>/<PIN_FILE> (not
        committed)
 
+    If the build or the image push fails, the release commit and tag are undone.
 
+    Local configuration comes from the untracked file dev/release.env (see dev/release.env.example): lines KEY=VALUE,
+    "#" starts a comment. Keys: GITHUB_USER, EXTRA_CA_CERT, ACPITWALL_CHECKOUT, PIN_FILE. The environment variable
+    $env:EXTRA_CA_CERT takes precedence over the file; the certificate (PEM) is passed as the build secret ca_cert.
 
     The gh token needs the scope write:packages, once (gh auth refresh only works on the active account):
-        gh auth switch --hostname github.com --user wernersbacher
+        gh auth switch --hostname github.com --user <GITHUB_USER>
         gh auth refresh --hostname github.com --scopes write:packages
 
 .PARAMETER Bump
@@ -37,8 +39,9 @@
     Exact version instead of -Bump, e.g. v1.2.0.
 
 .PARAMETER Pin
-    Path to an consumer checkout: after the release its <version pin file> is set to the major
-    tag of the new version, e.g. v2 (commit it there yourself). Only needed after a major release.
+    After the release, writes the major tag of the new version, e.g. v2, to PIN_FILE
+    in the checkout named by ACPITWALL_CHECKOUT in dev/release.env (commit it there yourself). Only needed after a
+    major release.
 
 .PARAMETER DryRun
     Only run the tests, show the version and build the image from HEAD locally (tagged :vX.Y.Z, :vX and :latest);
@@ -46,19 +49,19 @@
 
 .EXAMPLE
     ./dev/release.ps1 -DryRun                                     # local build of the next version
-    ./dev/release.ps1                                             # v1.0.0 -> v1.0.1, consumers get it through :v1
+    ./dev/release.ps1                                             # v1.0.0 -> v1.0.1
     ./dev/release.ps1 -Bump minor                                 # v1.0.1 -> v1.1.0
+    ./dev/release.ps1 -Bump major -Pin                            # v1.1.0 -> v2.0.0, pins v2 in the configured checkout
 #>
 param(
     [ValidateSet('patch', 'minor', 'major')]
     [string]$Bump = 'patch',
     [string]$Version,
-    [string]$Pin,
+    [switch]$Pin,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
-$GitHubUser = 'wernersbacher'
 $Branch = 'master'
 $Image = 'ghcr.io/wernersbacher/acpitwall-assettoserver'
 $Platform = 'linux/amd64'
@@ -77,6 +80,31 @@ function Invoke-Native {
 }
 
 function Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
+
+# dev/release.env: lines KEY=VALUE, "#" starts a comment, blank lines ignored, optional quotes around the value
+function Read-ReleaseEnv([string]$Path) {
+    $values = @{}
+    if (-not (Test-Path $Path)) { return $values }
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $text = $line.Trim()
+        if (-not $text -or $text.StartsWith('#')) { continue }
+        $separator = $text.IndexOf('=')
+        if ($separator -lt 1) { continue }
+        $key = $text.Substring(0, $separator).Trim()
+        $value = $text.Substring($separator + 1).Trim()
+        if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+            $value = $value.Substring(1, $value.Length - 2)
+        }
+        $values[$key] = $value
+    }
+    return $values
+}
+
+$config = Read-ReleaseEnv (Join-Path $PSScriptRoot 'release.env')
+$GitHubUser = if ($config['GITHUB_USER']) { $config['GITHUB_USER'] } else { 'wernersbacher' }
+$ExtraCaCert = if ($env:EXTRA_CA_CERT) { $env:EXTRA_CA_CERT } else { $config['EXTRA_CA_CERT'] }
+$AcpitwallCheckout = $config['ACPITWALL_CHECKOUT']
+$PinFile = $config['PIN_FILE']
 
 # release tags vX.Y.Z of this repository, newest first
 function Get-ReleaseTags {
@@ -137,8 +165,10 @@ if (-not $DryRun) {
 
 $pinPath = $null
 if ($Pin) {
-    $pinPath = Join-Path $Pin '<version pin file>'
-    if (-not (Test-Path (Split-Path -Parent $pinPath))) { throw "-Pin: $Pin is not an consumer checkout (no <pin folder>)." }
+    if (-not $AcpitwallCheckout) { throw '-Pin needs ACPITWALL_CHECKOUT (path of the consuming application''s checkout) in dev/release.env, see dev/release.env.example.' }
+    if (-not $PinFile) { throw '-Pin needs PIN_FILE (path of the version file inside the checkout) in dev/release.env, see dev/release.env.example.' }
+    $pinPath = Join-Path $AcpitwallCheckout $PinFile
+    if (-not (Test-Path (Split-Path -Parent $pinPath))) { throw "-Pin: $AcpitwallCheckout is not a checkout of the consuming application (the folder of PIN_FILE is missing)." }
 }
 
 # Steward bridge protocol of this build, for the image label (the Dockerfile checks it against the source)
@@ -167,7 +197,7 @@ $previous = $releaseTags | Where-Object { $_.Substring(1).Split('.')[0] -eq $maj
 if ($previous) {
     $previousProtocol = Get-Protocol ((Invoke-Native git show "${previous}:$bridgePath") -join "`n")
     if ($previousProtocol -ne $protocol) {
-        throw "The Steward bridge protocol changes from $previousProtocol ($previous) to ${protocol}: consumers pinning :$majorTag and would get an incompatible server. Release a new major version (-Bump major)."
+        throw "The Steward bridge protocol changes from $previousProtocol ($previous) to ${protocol}: consumers pinning :$majorTag would get an incompatible server. Release a new major version (-Bump major)."
     }
 }
 # :latest only moves forward, not for a release of an older major line
@@ -205,7 +235,7 @@ try {
         $committed = $true
 
         Step "Tag $Version"
-        Invoke-Native git tag -a $Version -m "the consuming application AssettoServer $Version"
+        Invoke-Native git tag -a $Version -m "AssettoServer $Version"
         $tagged = $true
     }
 
@@ -219,8 +249,8 @@ try {
         '--build-arg', "VERSION=$($Version.Substring(1))", '--build-arg', "REVISION=$revision",
         '--build-arg', "PROTOCOL=$protocol")
     foreach ($tag in $imageTags) { $buildArgs += @('-t', $tag) }
-    if ($env:EXTRA_CA_CERT -and (Test-Path $env:EXTRA_CA_CERT)) {
-        $buildArgs += @('--secret', "id=ca_cert,src=$env:EXTRA_CA_CERT")
+    if ($ExtraCaCert -and (Test-Path $ExtraCaCert)) {
+        $buildArgs += @('--secret', "id=ca_cert,src=$ExtraCaCert")
     }
     Invoke-Native docker @buildArgs $worktree
 
@@ -258,13 +288,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "The image is pushed, but git push failed. Repeat: git push --atomic --no-follow-tags origin $($refs -join ' ')"
 }
 
-# --- pin in the consumer --------------------------------------------------------------------------------------------
+# --- pin ---------------------------------------------------------------------------------------------------------
 if ($pinPath) {
-    Step "Pin $majorTag in the consumer"
+    Step "Pin $majorTag"
     [IO.File]::WriteAllText($pinPath, "$majorTag`n")
     Write-Host "  wrote $pinPath (not committed)"
 }
 
 Write-Host ''
 Write-Host "Released $Version (also :$majorTag$(if ($isNewest) { ', :latest' }))." -ForegroundColor Green
-if ($pinPath) { Write-Host "Commit the pin in the consuming application: git -C $Pin commit -m 'Pin AssettoServer $majorTag' -- <version pin file>" }
+if ($pinPath) { Write-Host "Commit the pin: git -C $AcpitwallCheckout commit -m 'Pin AssettoServer $majorTag' -- $PinFile" }

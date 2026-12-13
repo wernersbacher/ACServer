@@ -1,19 +1,21 @@
 # syntax=docker/dockerfile:1
 
-# Carrier image of this distribution: it only holds a self-contained linux-x64 build of AssettoServer under
-# /opt/assettoserver, on an empty base without a command. a consuming image build copies that folder into the the consuming application
-# image (COPY --from); this image is never run. Build from the repository root:
+# Carrier image: it only holds a self-contained linux-x64 build of AssettoServer under /opt/assettoserver, on an empty
+# scratch base without a command. It is never run; other image builds copy the folder with COPY --from. Build from the
+# repository root:
 #   docker build -f docker/acpitwall/Dockerfile --build-arg VERSION=1.0.0 --build-arg REVISION=$(git rev-parse HEAD) \
 #     -t ghcr.io/wernersbacher/acpitwall-assettoserver:v1.0.0 .
 # dev/release.ps1 does that for a release, from a clean checkout of the tag.
 #
+# Optional build secret ca_cert: extra PEM CA certificate for the restore step; mounted during the build only, never
+# part of the image.
 ARG WITH_CA='if [ -s /run/secrets/ca_cert ]; then cat /etc/ssl/certs/ca-certificates.crt /run/secrets/ca_cert > /tmp/ca.pem; export SSL_CERT_FILE=/tmp/ca.pem; fi'
 
 # ---------------------------------------------------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG WITH_CA
 # Version without the leading "v" (SemVer, e.g. 1.0.0); it is passed to MinVer explicitly, so the binary reports it
-# no matter which tags the build context has (see README, "the consuming application distribution").
+# no matter which tags the build context has.
 ARG VERSION=0.0.0-dev
 # Steward bridge protocol (StewardAdjudicationBridge.Protocol); passed in for the label, the build checks it.
 ARG PROTOCOL=2
@@ -42,7 +44,7 @@ ARG REVISION=unknown
 ARG PROTOCOL=2
 
 LABEL org.opencontainers.image.title="AssettoServer carrier image" \
-      org.opencontainers.image.description="AssettoServer build of this distribution, copied into the consuming image" \
+      org.opencontainers.image.description="Self-contained linux-x64 AssettoServer build under /opt/assettoserver, to be copied into other images" \
       org.opencontainers.image.source="https://github.com/wernersbacher/ACServer" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.version="${VERSION}" \
