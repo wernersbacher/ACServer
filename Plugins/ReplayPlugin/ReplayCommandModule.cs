@@ -8,12 +8,17 @@ namespace ReplayPlugin;
 [RequireAdmin]
 public class ReplayCommandModule : ACModuleBase
 {
+    public const int DefaultReplaySeconds = 30;
+
     private readonly ReplayService _replayService;
 
     public ReplayCommandModule(ReplayService replayService)
     {
         _replayService = replayService;
     }
+
+    [Command("replay")]
+    public Task SaveReplayAsync() => SaveReplayAsync(DefaultReplaySeconds);
 
     [Command("replay")]
     public async Task SaveReplayAsync(int seconds, [Remainder] ACTcpClient? client = null)

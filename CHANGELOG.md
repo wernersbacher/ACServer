@@ -7,6 +7,7 @@ the upstream commit it is based on.
 
 - `AI_CACHE_DIRECTORY` sets the directory of the AI spline cache; the cache is written atomically, a broken one is rebuilt, and each reuse refreshes its modification time.
 - New command `generate-ai-cache` builds the AI spline cache of a track without starting the server.
+- `/replay` without arguments saves a 30 second replay of the admin's own car.
 
 ## v1.7.0 (2026-12-14)
 
