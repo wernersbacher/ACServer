@@ -3,7 +3,7 @@
     Makes a release of this distribution: tests, version, changelog, tag, carrier image, push.
 
 .DESCRIPTION
-    1. checks: on master, no uncommitted changes to tracked files, not behind origin/master, Docker running, gh token
+    1. checks: on main, no uncommitted changes to tracked files, not behind origin/main, Docker running, gh token
        of GITHUB_USER with the scope write:packages (not in -DryRun)
     2. tests: dotnet test of AssettoServer.Tests (Release), also in -DryRun, including the startup smoke test
        (ServerStartupSmokeTests); a failing test stops the release before anything is committed, tagged or built.
@@ -18,7 +18,7 @@
        end up in it; the version goes to MinVer explicitly (VERSION), the commit into the OCI labels (REVISION), the
        Steward bridge protocol is read from StewardAdjudicationBridge.cs (PROTOCOL);
        tags ghcr.io/wernersbacher/acpitwall-assettoserver:vX.Y.Z, the floating major tag :vX and :latest
-    7. pushes the image tags, then master and the tag atomically to origin
+    7. pushes the image tags, then main and the tag atomically to origin
     8. with -Pin: writes the major tag vX into <ACPITWALL_CHECKOUT>/<PIN_FILE> (not
        committed)
 
@@ -62,7 +62,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Branch = 'master'
+$Branch = 'main'
 $Image = 'ghcr.io/wernersbacher/acpitwall-assettoserver'
 $Platform = 'linux/amd64'
 $Dockerfile = 'docker/acpitwall/Dockerfile'
