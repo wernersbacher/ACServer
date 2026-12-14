@@ -218,6 +218,50 @@ public class AiSplineFollowerTests
     }
 
     /// <summary>
+    /// The end of the first spline reaches past the connected point of the second one, as when splines were joined to
+    /// the nearest point. The car must not reverse to reach it.
+    /// </summary>
+    [TestCase(0.5f)]
+    [TestCase(1.2f)]
+    [TestCase(3.1f)]
+    public void OverlappingConnectEndSeamKeepsHeading(float overlap)
+    {
+        var direction = Direction(290);
+        var a = Line(Vector3.Zero, direction, Enumerable.Repeat(2f, 30));
+        var b = Line(a[^1] - direction * overlap + new Vector3(0, 0.02f, 0), direction, Enumerable.Repeat(2f, 30));
+        var configuration = new TrafficConfiguration
+        {
+            Splines = [new SplineConfiguration { Name = "a", ConnectEnd = "b@0" }]
+        };
+        using var spline = new TestSpline([("a", a), ("b", b)], configuration);
+        var follower = new AiSplineFollower(spline.Spline, new JunctionEvaluator(spline.Spline));
+        follower.Teleport(spline.Id("a", 25));
+
+        var poses = Drive(follower, 30);
+        AssertStraightDrive(poses, direction);
+        Assert.That(poses.Select(p => p.PointId), Does.Contain(spline.Id("b", 5)));
+    }
+
+    /// <summary>A sharp turn with few points turns back by more than 90° per segment and must still be driven</summary>
+    [Test]
+    public void SparseHairpinIsDriven()
+    {
+        Vector3[] positions =
+        [
+            ..Line(new Vector3(0, 0, -60), Vector3.UnitZ, Enumerable.Repeat(2f, 40)),
+            new Vector3(3, 0, 18.5f),
+            ..Line(new Vector3(6, 0, 16), -Vector3.UnitZ, Enumerable.Repeat(2f, 40))
+        ];
+        using var spline = new TestSpline([("a", positions)]);
+        var follower = new AiSplineFollower(spline.Spline, new JunctionEvaluator(spline.Spline));
+        follower.Teleport(spline.Id("a", 35));
+
+        var visited = Drive(follower, 30).Select(p => p.PointId).Distinct().ToList();
+        Assert.That(visited, Is.EqualTo(Enumerable.Range(35, visited.Count).Select(i => spline.Id("a", i))));
+        Assert.That(visited, Does.Contain(spline.Id("a", 45)));
+    }
+
+    /// <summary>
     /// A straight spline shorter than 50 m: the parser closes it into a loop because its ends are close, so its first
     /// point has the last point (ahead of it) as its predecessor.
     /// </summary>

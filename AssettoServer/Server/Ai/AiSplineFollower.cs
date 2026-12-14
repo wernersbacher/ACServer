@@ -22,6 +22,11 @@ public sealed class AiSplineFollower
     // Ends the walk over a loop of duplicate points
     private const int MaxPointsPerAdvance = 10_000;
 
+    // How far the car looks for the continuation ahead of it where a spline overlaps the one it is connected to
+    private const int MaxBacktrackPoints = 16;
+    private const float MaxBacktrackMeters = 10;
+    private const float MaxBacktrackLateralMeters = 1.5f;
+
     private readonly AiSpline _spline;
     private readonly Action<int, int>? _pointChanged;
     private readonly Action<int, float>? _pointEntered;
@@ -31,6 +36,8 @@ public sealed class AiSplineFollower
     private float _currentVecLength;
     private float _currentVecProgress;
     private Vector3 _lastDirection = Vector3.UnitZ;
+    // Direction of the last segment the car completed
+    private Vector3 _travelDirection = Vector3.UnitZ;
 
     /// <param name="spline">The spline to follow</param>
     /// <param name="junctionEvaluator">Junction decisions of the AI state</param>
@@ -78,6 +85,7 @@ public sealed class AiSplineFollower
         _currentVecProgress = 0;
         if (_currentVecLength >= MinSegmentLengthMeters)
             _lastDirection = chord / _currentVecLength;
+        _travelDirection = _lastDirection;
 
         CalculateTangents();
     }
@@ -105,11 +113,20 @@ public sealed class AiSplineFollower
                 return false;
             }
 
+            if (_currentVecLength >= MinSegmentLengthMeters)
+                _travelDirection = (points[nextPointId].Position - points[CurrentPointId].Position) / _currentVecLength;
+
             CurrentPointId = nextPointId;
-            _currentVecLength = (points[nextNextPointId].Position - points[CurrentPointId].Position).Length();
+            var chord = points[nextNextPointId].Position - points[CurrentPointId].Position;
+            _currentVecLength = chord.Length();
             recalculateTangents = true;
 
             _pointEntered?.Invoke(CurrentPointId, _currentVecLength);
+
+            if (_currentVecLength >= MinSegmentLengthMeters && Vector3.Dot(chord, _travelDirection) < 0)
+            {
+                progress += SkipBacktrack();
+            }
         }
 
         if (recalculateTangents)
@@ -120,6 +137,62 @@ public sealed class AiSplineFollower
         _currentVecProgress = progress;
 
         return true;
+    }
+
+    /// <summary>
+    /// The segment from the current point turns back by more than 90°: the spline ends past the point it is connected
+    /// to (splines joined to the nearest point overlap). Instead of reversing to that point and turning again, the car
+    /// continues on the first segment that leads ahead of it, at its own position. Without such a segment close by
+    /// (a real hairpin) nothing changes.
+    /// </summary>
+    /// <returns>The distance to drive on the new current segment to stay at the car's position</returns>
+    private float SkipBacktrack()
+    {
+        var points = _spline.Points;
+        var carPosition = points[CurrentPointId].Position;
+        Span<int> path = stackalloc int[MaxBacktrackPoints];
+
+        int candidate = CurrentPointId;
+        for (int i = 0; i < MaxBacktrackPoints; i++)
+        {
+            if (!JunctionEvaluator.TryNext(candidate, out var candidateNext)
+                || !JunctionEvaluator.TryNext(candidateNext, out _))
+                return 0;
+
+            var start = points[candidate].Position;
+            var end = points[candidateNext].Position;
+            if (Vector3.Distance(end, carPosition) > MaxBacktrackMeters)
+                return 0;
+
+            if (Vector3.Dot(end - carPosition, _travelDirection) > 0)
+            {
+                var segment = end - start;
+                float length = segment.Length();
+                if (length < MinSegmentLengthMeters)
+                    return 0;
+
+                var segmentDirection = segment / length;
+                float along = Math.Clamp(Vector3.Dot(carPosition - start, segmentDirection), 0, length);
+                if (Vector3.Distance(start + segmentDirection * along, carPosition) > MaxBacktrackLateralMeters)
+                    return 0;
+
+                for (int j = 0; j < i; j++)
+                {
+                    CurrentPointId = path[j];
+                    _currentVecLength = j + 1 < i
+                        ? (points[path[j + 1]].Position - points[path[j]].Position).Length()
+                        : length;
+                    _pointEntered?.Invoke(CurrentPointId, _currentVecLength);
+                }
+
+                return along;
+            }
+
+            path[i] = candidateNext;
+            candidate = candidateNext;
+        }
+
+        return 0;
     }
 
     /// <summary>Smoothed position and driving direction (unit vector) at the current progress</summary>
