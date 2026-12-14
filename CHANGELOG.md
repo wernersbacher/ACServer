@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.8.0 (2026-12-14)
 
 - `AI_CACHE_DIRECTORY` sets the directory of the AI spline cache; the cache is written atomically, a broken one is rebuilt, and each reuse refreshes its modification time.
 - New command `generate-ai-cache` builds the AI spline cache of a track without starting the server.
