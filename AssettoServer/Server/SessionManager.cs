@@ -49,7 +49,7 @@ public class SessionManager : BackgroundLifecycleService
     /// </summary>
     public bool IsSoloSession => CurrentSession is { } session && _soloSessions.IsSolo(session.Configuration.Type);
 
-    public long ServerTimeMilliseconds => _timeSource.ElapsedMilliseconds;
+    public virtual long ServerTimeMilliseconds => _timeSource.ElapsedMilliseconds;
     private bool IsClientLoading => _entryCarManager.EntryCars.Any(c => c.Client is { HasSentFirstUpdate: false });
 
     public bool IsOpen

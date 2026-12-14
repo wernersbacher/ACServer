@@ -158,7 +158,7 @@ public class ReplayWriter
                     foreach (var frame in accessor)
                     {
                         if (frame.Header.ServerTime < startTime) continue;
-                        if (frame.Header.ServerTime > endTime) break;
+                        if (frame.Header.ServerTime >= endTime) break; // same range as GetTotalFrameCount: [startTime, endTime)
 
                         file.Seek(trackFramesPosition, SeekOrigin.Begin);
                         writer.WriteStruct(new KunosReplayTrackFrame

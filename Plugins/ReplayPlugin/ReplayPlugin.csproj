@@ -1,3 +1,7 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="AssettoServer.Tests"/>
+    </ItemGroup>
 
 </Project>
