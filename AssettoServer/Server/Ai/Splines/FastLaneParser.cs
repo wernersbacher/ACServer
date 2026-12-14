@@ -14,29 +14,45 @@ namespace AssettoServer.Server.Ai.Splines;
 
 public class FastLaneParser
 {
-    private readonly ACServerConfiguration _configuration;
+    private readonly ACServerConfiguration? _configuration;
 
     private ILogger _logger = Log.Logger;
+
+    /// <summary>Parser without a server configuration (command line tools): only <see cref="FromFiles(string, AiSplineParameters)"/></summary>
+    public FastLaneParser()
+    {
+    }
 
     public FastLaneParser(ACServerConfiguration configuration)
     {
         _configuration = configuration;
     }
 
-    private void CheckConfig(TrafficConfiguration configuration)
+    private static void CheckConfig(TrafficConfiguration configuration, AiSplineParameters parameters)
     {
         if (!string.IsNullOrWhiteSpace(configuration.Author))
         {
             Log.Information("Loading AI spline by {Author}, version {Version}", configuration.Author, configuration.Version);
         }
-            
-        if (!string.IsNullOrWhiteSpace(configuration.Track) && Path.GetFileName(_configuration.Server.Track) != configuration.Track)
+
+        if (!string.IsNullOrWhiteSpace(configuration.Track) && parameters.Track != configuration.Track)
         {
             throw new InvalidOperationException($"Mismatched AI spline, AI spline is for track {configuration.Track}");
         }
     }
 
+    /// <summary>Parses the AI spline of <paramref name="folder"/> with the AI parameters of the server configuration</summary>
     public MutableAiSpline FromFiles(string folder)
+    {
+        if (_configuration == null)
+        {
+            throw new InvalidOperationException("A FastLaneParser without server configuration needs explicit AI spline parameters");
+        }
+
+        return FromFiles(folder, AiSplineParameters.FromConfiguration(_configuration));
+    }
+
+    public MutableAiSpline FromFiles(string folder, AiSplineParameters parameters)
     {
         Dictionary<string, FastLane> splines = new();
         TrafficConfiguration? configuration = null;
@@ -63,7 +79,7 @@ public class FastLaneParser
                         
                 var deserializer = new DeserializerBuilder().Build();
                 configuration = deserializer.Deserialize<TrafficConfiguration>(reader);
-                CheckConfig(configuration);
+                CheckConfig(configuration, parameters);
             }
                 
             foreach (var entry in aipFile.Entries)
@@ -71,7 +87,7 @@ public class FastLaneParser
                 if (entry.Name.EndsWith(".ai"))
                 {
                     using var fileStream = entry.Open();
-                    var spline = FromFile(fileStream, entry.Name, idOffset);
+                    var spline = FromFile(fileStream, entry.Name, parameters.SmoothCamber, idOffset);
                     splines.Add(entry.Name, spline);
                     
                     _logger.Debug("Parsed {Path}, id range {MinId} - {MaxId}", entry, idOffset, idOffset + spline.Points.Length - 1);
@@ -87,7 +103,7 @@ public class FastLaneParser
                 using var file = File.OpenText(configPath);
                 var deserializer = new DeserializerBuilder().Build();
                 configuration = deserializer.Deserialize<TrafficConfiguration>(file);
-                CheckConfig(configuration);
+                CheckConfig(configuration, parameters);
             }
 
             if (!Directory.Exists(folder))
@@ -101,7 +117,7 @@ public class FastLaneParser
                 string filename = Path.GetFileName(file);
 
                 using var fileStream = File.OpenRead(file);
-                var spline = FromFile(fileStream, filename, idOffset);
+                var spline = FromFile(fileStream, filename, parameters.SmoothCamber, idOffset);
                 splines.Add(filename, spline);
 
                 _logger.Debug("Parsed {Path}, id range {MinId} - {MaxId}", file, idOffset, idOffset + spline.Points.Length - 1);
@@ -114,7 +130,7 @@ public class FastLaneParser
             throw new InvalidOperationException($"No AI splines found. Please put at least one AI spline fast_lane.ai(p) into {Path.GetFullPath(folder)}");
         }
 
-        return new MutableAiSpline(splines, _configuration.Extra.AiParams.LaneWidthMeters, _configuration.Extra.AiParams.TwoWayTraffic, configuration, _logger);
+        return new MutableAiSpline(splines, parameters.LaneWidthMeters, parameters.TwoWayTraffic, configuration, _logger);
     }
 
     private SplinePoint[] FromFileV7(BinaryReader reader, int idOffset)
@@ -199,7 +215,7 @@ public class FastLaneParser
         return points;
     }
 
-    private FastLane FromFile(Stream file, string name, int idOffset = 0)
+    private FastLane FromFile(Stream file, string name, bool smoothCamber, int idOffset = 0)
     {
         _logger.Debug("Loading AI spline {Path}", name);
         using var reader = new BinaryReader(file);
@@ -212,7 +228,7 @@ public class FastLaneParser
             _ => throw new InvalidOperationException($"Unknown spline version {version}")
         };
 
-        return CreateFastLane(name, points, _configuration.Extra.AiParams.SmoothCamber, _logger);
+        return CreateFastLane(name, points, smoothCamber, _logger);
     }
 
     /// <summary>Links the parsed points of one spline file (previous, next, segment length) and closes it into a loop when its ends meet</summary>

@@ -22,12 +22,18 @@ public class ConfigurationLocations
     public required string CMContentJsonPath { get; init; }
     public required string CMWrapperParamsPath { get; init; }
 
-    public static ConfigurationLocations FromOptions(string? preset, string? serverCfgPath, string? entryListPath)
+    /// <summary>Makes STATE_DIRECTORY, if set, the working directory, against which the relative default paths resolve</summary>
+    public static void ApplyStateDirectory()
     {
         if (!string.IsNullOrEmpty(EnvStateDirectory))
         {
             Directory.SetCurrentDirectory(EnvStateDirectory);
         }
+    }
+
+    public static ConfigurationLocations FromOptions(string? preset, string? serverCfgPath, string? entryListPath)
+    {
+        ApplyStateDirectory();
         
         string baseFolder;
         if (!string.IsNullOrEmpty(EnvConfigurationDirectory))

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Numerics;
@@ -65,6 +66,88 @@ public sealed class AiSpline : IDisposable
         
         _kdTree = new KDTree<int>(_treePointsOwner.Memory, _treeNodesOwner.Memory, _header.NumPoints);
         SlowestAiStates = new SlowestAiStates(_header.NumPoints);
+    }
+
+    /// <summary>
+    /// Checks a cache file without mapping it: header version, the sizes of the fixed sections from the header's counts
+    /// and the lanes section (each entry a count plus that many ids, ending exactly at the end of the file).
+    /// Catches files left broken by an interrupted write of an older version, not deliberate corruption.
+    /// </summary>
+    public static bool TryValidateFile(string path, [NotNullWhen(false)] out string? reason)
+    {
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            long length = file.Length;
+            int headerSize = Marshal.SizeOf<AiSplineHeader>();
+            if (length < headerSize)
+            {
+                reason = $"file has {length} bytes, shorter than the header";
+                return false;
+            }
+
+            Span<byte> headerBytes = stackalloc byte[headerSize];
+            file.ReadExactly(headerBytes);
+            var header = MemoryMarshal.Read<AiSplineHeader>(headerBytes);
+            if (header.Version != SupportedVersion)
+            {
+                reason = $"version {header.Version}, expected {SupportedVersion}";
+                return false;
+            }
+
+            if (header.NumPoints < 0 || header.NumJunctions < 0 || header.NumKdTreePoints < 0)
+            {
+                reason = "negative counts in the header";
+                return false;
+            }
+
+            long lanesOffset = headerSize
+                               + (long)Marshal.SizeOf<SplinePoint>() * header.NumPoints
+                               + (long)Marshal.SizeOf<SplineJunction>() * header.NumJunctions
+                               + (long)(Marshal.SizeOf<Vector3>() + sizeof(int)) * header.NumKdTreePoints;
+            if (length < lanesOffset)
+            {
+                reason = $"file has {length} bytes, the header names {lanesOffset} before the lanes";
+                return false;
+            }
+
+            if (header.NumPoints > 0 && length == lanesOffset)
+            {
+                reason = "lanes section missing";
+                return false;
+            }
+
+            Span<byte> countBytes = stackalloc byte[sizeof(int)];
+            long offset = lanesOffset;
+            while (offset < length)
+            {
+                if (length - offset < sizeof(int))
+                {
+                    reason = "lanes section truncated";
+                    return false;
+                }
+
+                file.Position = offset;
+                file.ReadExactly(countBytes);
+                int count = MemoryMarshal.Read<int>(countBytes);
+                long next = offset + sizeof(int) + (long)count * sizeof(int);
+                if (count < 0 || next > length)
+                {
+                    reason = "lanes section truncated";
+                    return false;
+                }
+
+                offset = next;
+            }
+
+            reason = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            reason = ex.Message;
+            return false;
+        }
     }
 
     public ReadOnlySpan<int> GetLanes(int pointId)

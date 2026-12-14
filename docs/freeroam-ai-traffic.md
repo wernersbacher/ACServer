@@ -39,6 +39,36 @@ This is the one thing that breaks AI traffic before it starts.
   `.aic` cache; later starts memory-map it. Do not wipe the cache directory.
 - The server reads `fast_lane.aip`, not `fast_lane.zip`.
 
+## AI spline cache
+
+The cache file is `<key>.aic`; the key hashes the spline files, `LaneWidthMeters`
+and `TwoWayTraffic` (`AiSplineLocator.GenerateCacheKey`). Converting a large
+network takes long and a lot of CPU, so a manager can do it ahead of the start.
+
+- `AI_CACHE_DIRECTORY` (environment variable) is the directory of the `.aic`
+  files, created if missing; unset or empty: the cache directory
+  (`CACHE_DIRECTORY`, default `cache`). Only the AI cache moves, the replay
+  cache stays. Point several servers sharing content at one directory.
+- The cache is written to `<key>.aic.<random>.tmp` and renamed, so a stop
+  mid-write or two servers writing the same key leave no broken file. A cache
+  file with another version or shorter than its header says is regenerated.
+- Each reuse sets the file's modification time to now, so a clean-up by age
+  only removes caches no start has used for that long.
+- `AssettoServer generate-ai-cache --track <track> [--layout <layout>]
+  [--lane-width <meters>] [--two-way-traffic] [--content-path <dir>]` builds
+  the cache (or touches an existing one) and exits; no configuration, ports or
+  downloads. It looks up the ai folder like the server (layout first). Lane
+  width and two way traffic must match the server's `AiParams` (defaults 3.0
+  and off; the lane width is read invariant, `3.5`), otherwise the key
+  differs. `--content-path` defaults to `content` (`content~tmp` if only that
+  exists), relative paths resolve against the caller's directory; the
+  defaults and `AI_CACHE_DIRECTORY` resolve like for the server (against
+  `STATE_DIRECTORY` if set). On success it prints one line
+  `AI_CACHE <absolute path>` on stdout (logs go to stderr) and exits 0; on an
+  error (no ai folder, broken spline) it logs the reason and exits 1, invalid
+  arguments exit 2. `SmoothCamber` is not part of the key: the command uses
+  its default (on).
+
 ## Slots decide density
 
 - Each AI-driven entry slot shows at most one AI state per viewer

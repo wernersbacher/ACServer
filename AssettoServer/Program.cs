@@ -107,6 +107,7 @@ public static class Program
         rootCommand.Subcommands.Add(FastLaneCommand.CreateCommand());
         rootCommand.Subcommands.Add(GenerateConfigCommand.CreateCommand());
         rootCommand.Subcommands.Add(NewPresetCommand.CreateCommand());
+        rootCommand.Subcommands.Add(GenerateAiCacheCommand.CreateCommand());
 
         rootCommand.SetAction(async (parseResult, _) =>
         {
