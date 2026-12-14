@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.7.0 (2026-12-14)
 
 - Fix AI cars turning around for a moment on straight roads where spline points are unevenly spaced or duplicated (spline tangents scaled to the segment length, duplicate points skipped).
 - AI cars no longer reverse and turn where a spline ends past the point it is connected to; they continue on the connected spline at their position.
