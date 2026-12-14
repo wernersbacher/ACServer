@@ -114,7 +114,16 @@ public class MutableAiSpline
                 ref var startPoint = ref Points[startSpline.Points[^1].Id];
                 
                 startPoint.NextId = endPoint.Id;
-                
+                startPoint.Length = Vector3.Distance(startPoint.Position, endPoint.Position);
+
+                // The end leads elsewhere, so a spline the parser closed because its ends are close (a short straight
+                // one) is no loop: its first point must not have the last point, ahead of it, as its predecessor
+                ref var firstPoint = ref Points[startSpline.Points[0].Id];
+                if (firstPoint.PreviousId == startPoint.Id)
+                {
+                    firstPoint.PreviousId = -1;
+                }
+
                 var jct = new SplineJunction
                 {
                     Id = junctionsIndex++,

@@ -239,6 +239,24 @@ public class AiSplineFollowerTests
     }
 
     [Test]
+    public void ConnectEndOpensTheLoopOfAShortSpline()
+    {
+        var direction = Direction(10);
+        var a = Line(Vector3.Zero, direction, Enumerable.Repeat(2f, 20));
+        var b = Line(a[^1] + direction * 2, direction, Enumerable.Repeat(2f, 30));
+        var configuration = new TrafficConfiguration
+        {
+            Splines = [new SplineConfiguration { Name = "a", ConnectEnd = "b@0" }]
+        };
+        using var spline = new TestSpline([("a", a), ("b", b)], configuration);
+        var points = spline.Spline.Points;
+
+        Assert.That(points[spline.Id("a", 0)].PreviousId, Is.EqualTo(-1));
+        Assert.That(points[spline.Id("a", 20)].NextId, Is.EqualTo(spline.Id("b", 0)));
+        Assert.That(points[spline.Id("a", 20)].Length, Is.EqualTo(2).Within(1e-4));
+    }
+
+    [Test]
     public void ClosedTrackStaysALoop()
     {
         // A 1 km circle, the last point 5 m before the first
