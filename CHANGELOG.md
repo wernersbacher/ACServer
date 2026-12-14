@@ -3,6 +3,10 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- Fix AI cars turning around for a moment on straight roads where spline points are unevenly spaced or duplicated (spline tangents scaled to the segment length, duplicate points skipped).
+
 ## v1.6.0 (2026-12-13)
 
 - The carrier image is built on an empty `scratch` base and only holds `/opt/assettoserver/`: the seed command and `/target` are gone; other image builds copy the build with `COPY --from`.

@@ -9,8 +9,19 @@ namespace AssettoServer.Server.Ai;
 /// Kinematic follower of the AI spline: the segment an AI state is on, its progress along it and the smoothed position
 /// and driving direction there. <see cref="AiState"/> adds speed, obstacles and lights on top.
 /// </summary>
+/// <remarks>
+/// The curve through the points is a Catmull-Rom spline whose tangents are scaled to the length of the segment they
+/// belong to. Uniform tangents, (next - previous) / 2, are longer than a short segment between two long ones; the curve
+/// then loops backwards inside the short segment and the car turns around for a moment, even on a straight road.
+/// </remarks>
 public sealed class AiSplineFollower
 {
+    /// <summary>Segments shorter than this (duplicate points) are passed without being driven</summary>
+    public const float MinSegmentLengthMeters = 0.01f;
+
+    // Ends the walk over a loop of duplicate points
+    private const int MaxPointsPerAdvance = 10_000;
+
     private readonly AiSpline _spline;
     private readonly Action<int, int>? _pointChanged;
     private readonly Action<int, float>? _pointEntered;
@@ -19,6 +30,7 @@ public sealed class AiSplineFollower
     private Vector3 _endTangent;
     private float _currentVecLength;
     private float _currentVecProgress;
+    private Vector3 _lastDirection = Vector3.UnitZ;
 
     /// <param name="spline">The spline to follow</param>
     /// <param name="junctionEvaluator">Junction decisions of the AI state</param>
@@ -52,7 +64,7 @@ public sealed class AiSplineFollower
     public float SegmentProgress => _currentVecProgress;
 
     /// <summary>Position on the current segment, 0 at its start point and 1 at its end point</summary>
-    public float SegmentT => _currentVecProgress / _currentVecLength;
+    public float SegmentT => _currentVecLength >= MinSegmentLengthMeters ? Math.Clamp(_currentVecProgress / _currentVecLength, 0, 1) : 1;
 
     /// <summary>Puts the follower onto the start of the segment beginning at <paramref name="pointId"/></summary>
     public void Teleport(int pointId)
@@ -61,23 +73,31 @@ public sealed class AiSplineFollower
         CurrentPointId = pointId;
         if (!JunctionEvaluator.TryNext(CurrentPointId, out var nextPointId))
             throw new InvalidOperationException($"Cannot get next spline point for {CurrentPointId}");
-        _currentVecLength = (_spline.Points[nextPointId].Position - _spline.Points[CurrentPointId].Position).Length();
+        var chord = _spline.Points[nextPointId].Position - _spline.Points[CurrentPointId].Position;
+        _currentVecLength = chord.Length();
         _currentVecProgress = 0;
+        if (_currentVecLength >= MinSegmentLengthMeters)
+            _lastDirection = chord / _currentVecLength;
 
         CalculateTangents();
     }
 
-    /// <summary>Drives <paramref name="meters"/> along the spline</summary>
+    /// <summary>Drives <paramref name="meters"/> along the spline. A negative or invalid distance does not move the car.</summary>
     /// <returns>false when the spline ends</returns>
     public bool Advance(float meters)
     {
         var points = _spline.Points;
-        float progress = _currentVecProgress + meters;
+        float progress = _currentVecProgress + (meters > 0 && float.IsFinite(meters) ? meters : 0);
 
         bool recalculateTangents = false;
-        while (progress > _currentVecLength)
+        int steps = 0;
+        // A segment of duplicate points is passed at once, so it is never evaluated
+        while (progress > _currentVecLength || _currentVecLength < MinSegmentLengthMeters)
         {
-            progress -= _currentVecLength;
+            if (++steps > MaxPointsPerAdvance)
+                return false;
+
+            progress = MathF.Max(0, progress - _currentVecLength);
 
             if (!JunctionEvaluator.TryNext(CurrentPointId, out var nextPointId)
                 || !JunctionEvaluator.TryNext(nextPointId, out var nextNextPointId))
@@ -114,14 +134,18 @@ public sealed class AiSplineFollower
         }
 
         var points = _spline.Points;
-        CatmullRom.CatmullRomPoint smoothPos = CatmullRom.Evaluate(points[CurrentPointId].Position,
-            points[nextPoint].Position,
-            _startTangent,
-            _endTangent,
-            _currentVecProgress / _currentVecLength);
+        var start = points[CurrentPointId].Position;
+        var end = points[nextPoint].Position;
+        float t = SegmentT;
 
-        position = smoothPos.Position;
-        direction = smoothPos.Tangent;
+        position = CatmullRom.CalculatePosition(start, end, _startTangent, _endTangent, t);
+        if (!IsFinite(position))
+            position = Vector3.Lerp(start, end, t);
+
+        direction = TryNormalize(HermiteDerivative(start, end, _startTangent, _endTangent, t))
+                    ?? TryNormalize(end - start)
+                    ?? _lastDirection;
+        _lastDirection = direction;
         return true;
     }
 
@@ -131,25 +155,62 @@ public sealed class AiSplineFollower
             throw new InvalidOperationException("Cannot get next spline point");
 
         var points = _spline.Points;
+        Vector3? previous = JunctionEvaluator.TryPrevious(CurrentPointId, out var previousPointId) ? points[previousPointId].Position : null;
+        Vector3? nextNext = JunctionEvaluator.TryNext(CurrentPointId, out var nextNextPointId, 2) ? points[nextNextPointId].Position : null;
 
-        if (JunctionEvaluator.TryPrevious(CurrentPointId, out var previousPointId))
-        {
-            _startTangent = (points[nextPointId].Position - points[previousPointId].Position) * 0.5f;
-        }
-        else
-        {
-            _startTangent = (points[nextPointId].Position - points[CurrentPointId].Position) * 0.5f;
-        }
-
-        if (JunctionEvaluator.TryNext(CurrentPointId, out var nextNextPointId, 2))
-        {
-            _endTangent = (points[nextNextPointId].Position - points[CurrentPointId].Position) * 0.5f;
-        }
-        else
-        {
-            _endTangent = (points[nextPointId].Position - points[CurrentPointId].Position) * 0.5f;
-        }
+        (_startTangent, _endTangent) = CalculateTangents(previous, points[CurrentPointId].Position, points[nextPointId].Position, nextNext);
     }
+
+    /// <summary>
+    /// Hermite tangents of the segment <paramref name="start"/> -> <paramref name="end"/>, scaled to its length: for even
+    /// spacing they equal the uniform Catmull-Rom tangents, for uneven spacing they never point backwards on a straight
+    /// line. A neighbour that is missing, a duplicate of the segment's point or lies against the driving direction (the
+    /// predecessor of a closed short spline, a wrong junction) is left out, the chord stands in for it.
+    /// </summary>
+    public static (Vector3 Start, Vector3 End) CalculateTangents(Vector3? previous, Vector3 start, Vector3 end, Vector3? next)
+    {
+        var chord = end - start;
+        float length = chord.Length();
+        if (length < MinSegmentLengthMeters)
+            return (chord, chord);
+
+        var startTangent = chord;
+        if (previous.HasValue)
+        {
+            var incoming = start - previous.Value;
+            float incomingLength = incoming.Length();
+            if (incomingLength >= MinSegmentLengthMeters && Vector3.Dot(incoming, chord) > 0)
+                startTangent = (end - previous.Value) * (length / (incomingLength + length));
+        }
+
+        var endTangent = chord;
+        if (next.HasValue)
+        {
+            var outgoing = next.Value - end;
+            float outgoingLength = outgoing.Length();
+            if (outgoingLength >= MinSegmentLengthMeters && Vector3.Dot(outgoing, chord) > 0)
+                endTangent = (next.Value - start) * (length / (length + outgoingLength));
+        }
+
+        return (startTangent, endTangent);
+    }
+
+    /// <summary>Derivative of the Hermite curve, not normalized</summary>
+    private static Vector3 HermiteDerivative(Vector3 start, Vector3 end, Vector3 startTangent, Vector3 endTangent, float t)
+    {
+        return (6 * t * t - 6 * t) * start
+               + (3 * t * t - 4 * t + 1) * startTangent
+               + (-6 * t * t + 6 * t) * end
+               + (3 * t * t - 2 * t) * endTangent;
+    }
+
+    private static Vector3? TryNormalize(Vector3 v)
+    {
+        float length = v.Length();
+        return length > 1e-6f && float.IsFinite(length) ? v / length : null;
+    }
+
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
     /// <summary>Rotation (heading, pitch, roll) in the format of the position updates for a driving direction</summary>
     public static Vector3 ToRotation(Vector3 direction, float camber)
