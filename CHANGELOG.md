@@ -10,7 +10,7 @@ the upstream commit it is based on.
 - A spline with `ConnectEnd` is no longer treated as a loop at its start when its ends are less than 50 m apart (the AI spline cache is rebuilt once).
 - AI spawns, speed changes and position updates no longer race between threads (an AI car could be sent with the position of one spot and the rotation of another, or briefly drive backwards).
 - AI cars send their heading in (-π, π] like players' cars instead of down to -3π/2.
-- Opt-in speed dependent AI spawning (`AiParams.SpeedDependentSpawning`): slow players get AI cars spawned closer, some of them behind them, and the spawn safety distance and despawn offset scale with the player's speed.
+- Speed dependent AI spawning, on by default (`AiParams.SpeedDependentSpawning`): slow players get AI cars spawned closer, some of them behind them, and the spawn safety distance and despawn offset scale with the player's speed.
 - AI traffic no longer costs CPU on an idle server: the 2 Hz spawn update looks up the AI spline only for active players instead of for every slot (empty and AI slots too), which took tens of milliseconds per update on a large freeroam network.
 
 ## v1.6.0 (2026-12-13)

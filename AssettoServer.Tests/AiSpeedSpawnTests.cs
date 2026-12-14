@@ -40,11 +40,11 @@ public class AiSpeedSpawnTests
     [TestCase(60f)]
     public void DisabledKeepsTheFixedDistances(float speed)
     {
-        var aiParams = new AiParams();
+        var aiParams = new AiParams { SpeedDependentSpawning = false };
         Assert.That(AiSpawnPlacement.AppliesTo(aiParams, speed), Is.False);
         Assert.That(AiSpawnPlacement.SpawnSafetyDistanceToPlayerMeters(aiParams, speed), Is.EqualTo(aiParams.SpawnSafetyDistanceToPlayerMeters));
         Assert.That(AiSpawnPlacement.PlayerPositionOffsetMeters(aiParams, speed), Is.EqualTo(aiParams.PlayerPositionOffsetMeters));
-        Assert.That(AiSpawnPlacement.ShouldSpawnBehind(new AiParams { BehindSpawnShare = 1 }, speed, new FixedRandom(0)), Is.False);
+        Assert.That(AiSpawnPlacement.ShouldSpawnBehind(new AiParams { SpeedDependentSpawning = false, BehindSpawnShare = 1 }, speed, new FixedRandom(0)), Is.False);
     }
 
     [TestCase(0f)]
@@ -89,8 +89,15 @@ public class AiSpeedSpawnTests
     {
         var velocity = new Vector3(0, 0, 11.1111f);
         Assert.That(AiSpawnPlacement.PlayerOffsetPosition(Enabled(), new Vector3(1, 2, 3), velocity).Z, Is.EqualTo(53).Within(0.01));
-        Assert.That(AiSpawnPlacement.PlayerOffsetPosition(new AiParams(), new Vector3(1, 2, 3), velocity).Z, Is.EqualTo(103).Within(0.01));
+        Assert.That(AiSpawnPlacement.PlayerOffsetPosition(new AiParams { SpeedDependentSpawning = false }, new Vector3(1, 2, 3), velocity).Z, Is.EqualTo(103).Within(0.01));
         Assert.That(AiSpawnPlacement.PlayerOffsetPosition(Enabled(), new Vector3(1, 2, 3), Vector3.Zero), Is.EqualTo(new Vector3(1, 2, 3)));
+    }
+
+    [Test]
+    public void SpeedDependentSpawningIsOnByDefault()
+    {
+        Assert.That(new AiParams().SpeedDependentSpawning, Is.True);
+        Assert.That(AiSpawnPlacement.AppliesTo(new AiParams(), 10f), Is.True);
     }
 
     // speed × 12 s clamped to 80..500, ± 25 % within the clamp
@@ -299,7 +306,7 @@ public class AiSpeedSpawnTests
     public void FixedRulesCountPointsNotMetres()
     {
         using var spline = StraightRoad();
-        var aiParams = new AiParams();
+        var aiParams = new AiParams { SpeedDependentSpawning = false };
         var position = spline.Spline.Points[spline.Id("a", 100)].Position;
         var velocity = Road * 20;
         var isSafe = PlayerSafety(spline.Spline, aiParams, position, velocity);
@@ -352,7 +359,7 @@ public class AiSpeedSpawnTests
         }
 
         Assert.That(Average(Enabled()), Is.LessThan(150));
-        Assert.That(Average(new AiParams()), Is.GreaterThan(300));
+        Assert.That(Average(new AiParams { SpeedDependentSpawning = false }), Is.GreaterThan(300));
     }
 
     [Test]
@@ -625,7 +632,7 @@ public class AiParamsValidatorTests
     [Test]
     public void BehindDistanceIsOnlyCheckedAgainstTheRadiusWhenUsed()
     {
-        Assert.That(Validate(new AiParams { BehindSpawnMinDistanceMeters = 300 }), Is.Empty);
+        Assert.That(Validate(new AiParams { SpeedDependentSpawning = false, BehindSpawnMinDistanceMeters = 300 }), Is.Empty);
         Assert.That(Validate(new AiParams { SpeedDependentSpawning = true, BehindSpawnShare = 0, BehindSpawnMinDistanceMeters = 300 }), Is.Empty);
     }
 }

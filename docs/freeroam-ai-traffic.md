@@ -73,17 +73,17 @@ This is the one thing that breaks AI traffic before it starts.
   (`AiState.Update`). The load test's `--roam` turns around instead; do not
   expect that from the server AI.
 
-## Speed dependent spawning (opt-in)
+## Speed dependent spawning (on by default)
 
 With the fixed rules above a slow player sees cars appear far ahead and few
-close by. `SpeedDependentSpawning: true` makes the distances follow the
+close by. `SpeedDependentSpawning` (on by default) makes the distances follow the
 player's speed `v` relative to the AI speed (`MaxSpeedKph`). All options sit in
-`AiParams`; without the switch they have no effect and nothing changes
+`AiParams`; with `SpeedDependentSpawning: false` they have no effect and the fixed rules apply
 (`AiSpawnPlacement`, `AiSpawnPointFinder`).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `SpeedDependentSpawning` | `false` | Turns the rules below on |
+| `SpeedDependentSpawning` | `true` | Turns the rules below on |
 | `SpawnTimeAheadSeconds` | 12 | Spawn `v` × this ahead (± 25 %), measured in metres along the spline (real point spacing, not points) |
 | `MinSpeedSpawnDistanceMeters` | 80 | Lower clamp of that distance |
 | `MaxSpeedSpawnDistanceMeters` | 500 | Upper clamp of that distance |

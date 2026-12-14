@@ -33,7 +33,7 @@ public partial class AiParams : ObservableObject
     [YamlMember(Description = "Minimum spawn distance to players")]
     public float SpawnSafetyDistanceToPlayerMeters { get; set; } = 150;
     [YamlMember(Description = "Spawn AI cars depending on the player's speed: a slow player gets cars spawned closer (SpawnTimeAheadSeconds of their travel ahead instead of MinSpawnDistancePoints..MaxSpawnDistancePoints) and, below BehindSpawnSpeedFactor, some behind them. Spawn safety distance and PlayerPositionOffsetMeters shrink with the player's speed relative to MaxSpeedKph. Stationary players keep the fixed rules")]
-    public bool SpeedDependentSpawning { get; set; } = false;
+    public bool SpeedDependentSpawning { get; set; } = true;
     [YamlMember(Description = "SpeedDependentSpawning: AI cars spawn the distance the player covers in this time ahead of them (± 25 %)")]
     public float SpawnTimeAheadSeconds { get; set; } = 12;
     [YamlMember(Description = "SpeedDependentSpawning: minimum spawn distance ahead of a player along the spline")]
