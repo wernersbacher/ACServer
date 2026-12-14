@@ -8,6 +8,7 @@ the upstream commit it is based on.
 - Fix AI cars turning around for a moment on straight roads where spline points are unevenly spaced or duplicated (spline tangents scaled to the segment length, duplicate points skipped).
 - AI cars no longer reverse and turn where a spline ends past the point it is connected to; they continue on the connected spline at their position.
 - A spline with `ConnectEnd` is no longer treated as a loop at its start when its ends are less than 50 m apart (the AI spline cache is rebuilt once).
+- AI spawns, speed changes and position updates no longer race between threads (an AI car could be sent with the position of one spot and the rotation of another, or briefly drive backwards).
 - AI cars send their heading in (-π, π] like players' cars instead of down to -3π/2.
 
 ## v1.6.0 (2026-12-13)

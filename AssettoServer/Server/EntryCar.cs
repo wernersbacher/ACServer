@@ -305,9 +305,10 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
 
         CarStatus status;
+        AiState? aiState = null;
         if (AiControlled)
         {
-            var aiState = GetBestStateForPlayer(targetCarStatus);
+            aiState = GetBestStateForPlayer(targetCarStatus);
 
             if (aiState == null)
             {
@@ -350,7 +351,25 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             OtherCarsLastSentUpdateTime[toCar.SessionId] = _sessionManager.ServerTimeMilliseconds;
         }
 
-        positionUpdateOut = new PositionUpdateOut(SessionId,
+        if (aiState != null)
+        {
+            // AiBehavior teleports states on its own thread: copy the status of one position, not a mix of two
+            lock (aiState.StatusLock)
+            {
+                positionUpdateOut = CreatePositionUpdate(toCar, status);
+            }
+        }
+        else
+        {
+            positionUpdateOut = CreatePositionUpdate(toCar, status);
+        }
+
+        return true;
+    }
+
+    private PositionUpdateOut CreatePositionUpdate(EntryCar toCar, CarStatus status)
+    {
+        return new PositionUpdateOut(SessionId,
             AiControlled ? AiPakSequenceIds[toCar.SessionId]++ : status.PakSequenceId,
             (uint)(status.Timestamp - toCar.TimeOffset),
             Ping,
@@ -370,7 +389,6 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
                 : status.StatusFlag,
             status.PerformanceDelta,
             status.Gas);
-        return true;
     }
     
     public bool IsInRange(EntryCar target, float range)

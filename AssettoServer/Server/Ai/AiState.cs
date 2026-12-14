@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Drawing;
 using System.Numerics;
+using System.Threading;
 using AssettoServer.Server.Ai.Splines;
 using AssettoServer.Server.Configuration;
 using AssettoServer.Server.Configuration.Extra;
@@ -37,6 +38,15 @@ public class AiState : IDisposable
     private const float WalkingSpeed = 10 / 3.6f;
 
     private readonly AiSplineFollower _follower;
+
+    // Update runs in the main loop, Teleport in AiBehavior's update, DetectObstacles in the obstacle detection and
+    // StopForCollision after a delay, each on its own thread. Without the lock a teleport mixed the spline segment, the
+    // tangents and the Status of two positions for a tick, and a speed change between the two reads of Acceleration in
+    // Update left a negative speed (the car drove backwards).
+    private readonly Lock _lock = new();
+
+    /// <summary>Held while <see cref="Status"/> changes; hold it to copy a consistent <see cref="Status"/></summary>
+    internal Lock StatusLock => _lock;
 
     private long _lastTick;
     private bool _stoppedForObstacle;
@@ -110,6 +120,11 @@ public class AiState : IDisposable
 
     public void Despawn()
     {
+        lock (_lock) DespawnLocked();
+    }
+
+    private void DespawnLocked()
+    {
         Initialized = false;
         _spline.SlowestAiStates.Move(this, CurrentSplinePointId, -1);
     }
@@ -135,6 +150,11 @@ public class AiState : IDisposable
     }
 
     public void Teleport(int pointId)
+    {
+        lock (_lock) TeleportLocked(pointId);
+    }
+
+    private void TeleportLocked(int pointId)
     {
         _follower.Teleport(pointId);
 
@@ -378,6 +398,11 @@ public class AiState : IDisposable
 
     public void DetectObstacles()
     {
+        lock (_lock) DetectObstaclesLocked();
+    }
+
+    private void DetectObstaclesLocked()
+    {
         if (!Initialized) return;
             
         if (_sessionManager.ServerTimeMilliseconds < _ignoreObstaclesUntil)
@@ -466,6 +491,11 @@ public class AiState : IDisposable
 
     public void StopForCollision()
     {
+        lock (_lock) StopForCollisionLocked();
+    }
+
+    private void StopForCollisionLocked()
+    {
         if (!ShouldIgnorePlayerObstacles())
         {
             _stoppedForCollisionUntil = _sessionManager.ServerTimeMilliseconds + Random.Shared.Next(EntryCar.AiMinCollisionStopTimeMilliseconds, EntryCar.AiMaxCollisionStopTimeMilliseconds);
@@ -510,6 +540,11 @@ public class AiState : IDisposable
 
     public void Update()
     {
+        lock (_lock) UpdateLocked();
+    }
+
+    private void UpdateLocked()
+    {
         if (!Initialized)
             return;
 
@@ -527,6 +562,11 @@ public class AiState : IDisposable
             {
                 CurrentSpeed = TargetSpeed;
                 Acceleration = 0;
+            }
+
+            if (CurrentSpeed < 0)
+            {
+                CurrentSpeed = 0;
             }
         }
 
