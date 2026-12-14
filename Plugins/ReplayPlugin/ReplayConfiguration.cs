@@ -9,6 +9,8 @@ public class ReplayConfiguration : IValidateConfiguration<ReplayConfigurationVal
     public int MaxSegmentSizeKilobytes { get; set; } = 10_000;
     public int SegmentTargetSeconds { get; set; } = 30;
     public int ReplayDurationSeconds { get; set; } = 60;
+    [YamlMember(Description = "Length in seconds of the replay that /replay saves without an argument. At most ReplayDurationSeconds.")]
+    public int DefaultSaveSeconds { get; set; } = 30;
     public int RefreshRateDivisor { get; set; } = 1;
     [YamlMember(Description = "Directory for saved replays. Relative paths are resolved from the server working directory. Set to replays to use a dedicated directory.")]
     public string OutputDirectory { get; set; } = ".";

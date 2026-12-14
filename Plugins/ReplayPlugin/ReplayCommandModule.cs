@@ -8,17 +8,20 @@ namespace ReplayPlugin;
 [RequireAdmin]
 public class ReplayCommandModule : ACModuleBase
 {
+    /// <summary>The default of <see cref="ReplayConfiguration.DefaultSaveSeconds"/>.</summary>
     public const int DefaultReplaySeconds = 30;
 
     private readonly ReplayService _replayService;
+    private readonly ReplayConfiguration _configuration;
 
-    public ReplayCommandModule(ReplayService replayService)
+    public ReplayCommandModule(ReplayService replayService, ReplayConfiguration configuration)
     {
         _replayService = replayService;
+        _configuration = configuration;
     }
 
     [Command("replay")]
-    public Task SaveReplayAsync() => SaveReplayAsync(DefaultReplaySeconds);
+    public Task SaveReplayAsync() => SaveReplayAsync(_configuration.DefaultSaveSeconds);
 
     [Command("replay")]
     public async Task SaveReplayAsync(int seconds, [Remainder] ACTcpClient? client = null)
