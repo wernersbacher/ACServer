@@ -32,6 +32,22 @@ public partial class AiParams : ObservableObject
     public float MinStateDistanceMeters { get; set; } = 200;
     [YamlMember(Description = "Minimum spawn distance to players")]
     public float SpawnSafetyDistanceToPlayerMeters { get; set; } = 150;
+    [YamlMember(Description = "Spawn AI cars depending on the player's speed: a slow player gets cars spawned closer (SpawnTimeAheadSeconds of their travel ahead instead of MinSpawnDistancePoints..MaxSpawnDistancePoints) and, below BehindSpawnSpeedFactor, some behind them. Spawn safety distance and PlayerPositionOffsetMeters shrink with the player's speed relative to MaxSpeedKph. Stationary players keep the fixed rules")]
+    public bool SpeedDependentSpawning { get; set; } = false;
+    [YamlMember(Description = "SpeedDependentSpawning: AI cars spawn the distance the player covers in this time ahead of them (± 25 %)")]
+    public float SpawnTimeAheadSeconds { get; set; } = 12;
+    [YamlMember(Description = "SpeedDependentSpawning: minimum spawn distance ahead of a player along the spline")]
+    public float MinSpeedSpawnDistanceMeters { get; set; } = 80;
+    [YamlMember(Description = "SpeedDependentSpawning: maximum spawn distance ahead of a player along the spline")]
+    public float MaxSpeedSpawnDistanceMeters { get; set; } = 500;
+    [YamlMember(Description = "SpeedDependentSpawning: spawn safety distance to a slow player. Grows with the player's speed up to SpawnSafetyDistanceToPlayerMeters at MaxSpeedKph")]
+    public float MinSpawnSafetyDistanceToPlayerMeters { get; set; } = 60;
+    [YamlMember(Description = "SpeedDependentSpawning: share of the spawns for a slow player that are placed behind them in their driving direction (0 = never, 1 = always when possible)")]
+    public float BehindSpawnShare { get; set; } = 0.25f;
+    [YamlMember(Description = "SpeedDependentSpawning: players slower than this factor of MaxSpeedKph can get AI cars spawned behind them")]
+    public float BehindSpawnSpeedFactor { get; set; } = 0.7f;
+    [YamlMember(Description = "SpeedDependentSpawning: minimum distance behind a player for a spawn behind them. They spawn at most PlayerRadiusMeters from the player's offset position, so they are not removed again before they catch up")]
+    public float BehindSpawnMinDistanceMeters { get; set; } = 100;
     [YamlMember(Description = "Minimum time in which a newly spawned AI car cannot despawn")]
     public int MinSpawnProtectionTimeSeconds { get; set; } = 4;
     [YamlMember(Description = "Maximum time in which a newly spawned AI car cannot despawn")]

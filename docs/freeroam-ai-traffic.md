@@ -73,6 +73,37 @@ This is the one thing that breaks AI traffic before it starts.
   (`AiState.Update`). The load test's `--roam` turns around instead; do not
   expect that from the server AI.
 
+## Speed dependent spawning (opt-in)
+
+With the fixed rules above a slow player sees cars appear far ahead and few
+close by. `SpeedDependentSpawning: true` makes the distances follow the
+player's speed `v` relative to the AI speed (`MaxSpeedKph`). All options sit in
+`AiParams`; without the switch they have no effect and nothing changes
+(`AiSpawnPlacement`, `AiSpawnPointFinder`).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SpeedDependentSpawning` | `false` | Turns the rules below on |
+| `SpawnTimeAheadSeconds` | 12 | Spawn `v` × this ahead (± 25 %), measured in metres along the spline (real point spacing, not points) |
+| `MinSpeedSpawnDistanceMeters` | 80 | Lower clamp of that distance |
+| `MaxSpeedSpawnDistanceMeters` | 500 | Upper clamp of that distance |
+| `MinSpawnSafetyDistanceToPlayerMeters` | 60 | Spawn safety distance to a slow player; grows linearly to `SpawnSafetyDistanceToPlayerMeters` at `MaxSpeedKph`. Each player's own speed counts |
+| `BehindSpawnShare` | 0.25 | Share of a slow player's spawns tried behind them |
+| `BehindSpawnSpeedFactor` | 0.7 | "Slow" = below this × `MaxSpeedKph` |
+| `BehindSpawnMinDistanceMeters` | 100 | Minimum distance of a spawn behind the player |
+
+- `PlayerPositionOffsetMeters` is scaled by `v / MaxSpeedKph` (capped at 1), so
+  a slow player no longer despawns the cars just behind them.
+- Behind spawns go only onto a lane that drives in the player's direction (they
+  catch up and overtake), at least `BehindSpawnMinDistanceMeters` and the
+  safety distance away and at most `PlayerRadiusMeters` from the offset
+  position, so they are not removed before they arrive. Without such a lane
+  (wrong-way driver on a one-way road), at the spline start or when the window
+  is empty, the car spawns in front instead.
+- Stationary players (below 3.6 km/h) keep the fixed rules; AFK players get no
+  spawns at all, as before. The checks for AI conflicts (`IsPositionSafe`,
+  `CanSpawn`) are unchanged.
+
 ## Behaviour and limits
 
 - Kinematic spline followers: no physics, no lane changes, no overtaking, no

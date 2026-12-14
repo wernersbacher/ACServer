@@ -26,6 +26,7 @@ public class AiBehavior : BackgroundService
     private readonly HttpInfoCache _httpInfoCache;
 
     private readonly JunctionEvaluator _junctionEvaluator;
+    private readonly AiSpawnPointFinder _spawnPointFinder;
 
     private readonly Gauge _aiStateCountMetric = Metrics.CreateGauge("assettoserver_aistatecount", "Number of AI states");
     private readonly Summary _updateDurationTimer = Metrics.CreateSummary("assettoserver_aibehavior_update",
@@ -48,6 +49,7 @@ public class AiBehavior : BackgroundService
         _spline = spline;
         _httpInfoCache = httpInfoCache;
         _junctionEvaluator = new JunctionEvaluator(spline, false);
+        _spawnPointFinder = new AiSpawnPointFinder(spline, _junctionEvaluator, configuration.Extra.AiParams);
 
         if (_configuration.Extra.AiParams.Debug)
         {
@@ -215,13 +217,7 @@ public class AiBehavior : BackgroundService
             {
                 if (_playerOffsetPositions.Count <= j)
                 {
-                    var offsetPosition = _playerCars[j].Status.Position;
-                    if (_playerCars[j].Status.Velocity != Vector3.Zero)
-                    {
-                        offsetPosition += Vector3.Normalize(_playerCars[j].Status.Velocity) * _configuration.Extra.AiParams.PlayerPositionOffsetMeters;
-                    }
-
-                    _playerOffsetPositions.Add(offsetPosition);
+                    _playerOffsetPositions.Add(AiSpawnPlacement.PlayerOffsetPosition(aiParams, _playerCars[j].Status.Position, _playerCars[j].Status.Velocity));
                 }
 
                 var distanceSquared = Vector3.DistanceSquared(_initializedAiStates[i].Status.Position, _playerOffsetPositions[j]);
@@ -371,6 +367,17 @@ public class AiBehavior : BackgroundService
         }
     }
 
+    /// <summary>Spawn safety distance to a player, scaled with the player's own speed when spawning is speed dependent</summary>
+    private float SpawnSafetyDistanceToPlayerSquared(EntryCar playerCar)
+    {
+        var aiParams = _configuration.Extra.AiParams;
+        if (!aiParams.SpeedDependentSpawning)
+            return aiParams.SpawnSafetyDistanceToPlayerSquared;
+
+        float distance = AiSpawnPlacement.SpawnSafetyDistanceToPlayerMeters(aiParams, playerCar.Status.Velocity.Length());
+        return distance * distance;
+    }
+
     private int GetRandomWeighted(int max)
     {
         // Probabilities for max = 4
@@ -403,7 +410,7 @@ public class AiBehavior : BackgroundService
             }
 
             if (entryCar.Client?.HasSentFirstUpdate == true
-                && Vector3.DistanceSquared(entryCar.Status.Position, ops.Points[pointId].Position) < _configuration.Extra.AiParams.SpawnSafetyDistanceToPlayerSquared)
+                && Vector3.DistanceSquared(entryCar.Status.Position, ops.Points[pointId].Position) < SpawnSafetyDistanceToPlayerSquared(entryCar))
             {
                 return false;
             }
@@ -413,46 +420,7 @@ public class AiBehavior : BackgroundService
     }
 
     private int GetSpawnPoint(EntryCar playerCar)
-    {
-        var result = _spline.WorldToSpline(playerCar.Status.Position);
-        var ops = _spline.Operations;
-
-
-        if (result.PointId < 0 || ops.Points[result.PointId].NextId < 0) return -1;
-        
-        int direction = Vector3.Dot(ops.GetForwardVector(result.PointId), playerCar.Status.Velocity) > 0 ? 1 : -1;
-        
-        // Do not not spawn if a player is too far away from the AI spline, e.g. in pits or in a part of the map without traffic
-        if (result.DistanceSquared > _configuration.Extra.AiParams.MaxPlayerDistanceToAiSplineSquared)
-        {
-            return -1;
-        }
-        
-        int spawnDistance = Random.Shared.Next(_configuration.Extra.AiParams.MinSpawnDistancePoints, _configuration.Extra.AiParams.MaxSpawnDistancePoints);
-        var spawnPointId = _junctionEvaluator.Traverse(result.PointId, spawnDistance * direction);
-
-        if (spawnPointId >= 0)
-        {
-            spawnPointId = _spline.RandomLane(spawnPointId);
-        }
-        
-        if (spawnPointId >= 0 && ops.Points[spawnPointId].NextId >= 0)
-        {
-            direction = Vector3.Dot(ops.GetForwardVector(spawnPointId), playerCar.Status.Velocity) > 0 ? 1 : -1;
-        }
-
-        while (spawnPointId >= 0 && !IsPositionSafe(spawnPointId))
-        {
-            spawnPointId = _junctionEvaluator.Traverse(spawnPointId, direction * 5);
-        }
-        
-        if (spawnPointId >= 0)
-        {
-            spawnPointId = _spline.RandomLane(spawnPointId);
-        }
-
-        return spawnPointId;
-    }
+        => _spawnPointFinder.GetSpawnPoint(playerCar.Status.Position, playerCar.Status.Velocity, IsPositionSafe);
 
     private void AdjustOverbooking()
     {

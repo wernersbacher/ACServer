@@ -72,6 +72,21 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                     .WithMessage("HourlyTrafficDensity must have exactly 24 entries");
                 aiParams.RuleFor(ai => ai.CarSpecificOverrides).NotNull();
                 aiParams.RuleFor(ai => ai.AiBehaviorUpdateIntervalHz).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.SpawnTimeAheadSeconds).InclusiveBetween(1, 120);
+                aiParams.RuleFor(ai => ai.MinSpeedSpawnDistanceMeters).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.MaxSpeedSpawnDistanceMeters).GreaterThanOrEqualTo(ai => ai.MinSpeedSpawnDistanceMeters)
+                    .LessThanOrEqualTo(5000);
+                aiParams.RuleFor(ai => ai.MinSpawnSafetyDistanceToPlayerMeters).GreaterThanOrEqualTo(0)
+                    .LessThanOrEqualTo(ai => ai.SpawnSafetyDistanceToPlayerMeters);
+                aiParams.RuleFor(ai => ai.BehindSpawnShare).InclusiveBetween(0, 1);
+                aiParams.RuleFor(ai => ai.BehindSpawnSpeedFactor).InclusiveBetween(0, 1);
+                aiParams.RuleFor(ai => ai.BehindSpawnMinDistanceMeters).GreaterThanOrEqualTo(0);
+                aiParams.RuleFor(ai => ai.BehindSpawnMinDistanceMeters).LessThan(ai => ai.PlayerRadiusMeters)
+                    .When(ai => ai.SpeedDependentSpawning && ai.BehindSpawnShare > 0)
+                    .WithMessage("BehindSpawnMinDistanceMeters must be less than PlayerRadiusMeters, otherwise AI cars spawned behind a player despawn at once");
+                aiParams.RuleFor(ai => ai.MaxSpeedKph).GreaterThan(0)
+                    .When(ai => ai.SpeedDependentSpawning)
+                    .WithMessage("SpeedDependentSpawning scales with MaxSpeedKph, which must be positive");
                 aiParams.RuleFor(ai => ai.LaneCountSpecificOverrides).NotNull();
                 aiParams.RuleForEach(ai => ai.LaneCountSpecificOverrides).ChildRules(overrides =>
                 {
