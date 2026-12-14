@@ -76,6 +76,15 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public StewardIncidentContacts? Contacts { get; init; }
     /// <summary>incident: the involved cars and their movement (<see cref="StewardIncidentCar"/>).</summary>
     public IReadOnlyList<StewardIncidentCar>? Cars { get; init; }
+    /// <summary>replay_saved: the replayId of the save_replay command, whether the file was written, its name (no directory) and size, or why not.</summary>
+    public string? ReplayId { get; init; }
+    public bool? Ok { get; init; }
+    public string? File { get; init; }
+    public long? Size { get; init; }
+    public string? Error { get; init; }
+    /// <summary>replay_saved: the saved window [StartMs, EndMs) in server time.</summary>
+    public long? StartMs { get; init; }
+    public long? EndMs { get; init; }
 
     public StewardEvent WithPosition(Vector3 position) => this with { X = position.X, Y = position.Y, Z = position.Z };
 
@@ -132,11 +141,24 @@ internal static class StewardEventKinds
     /// </summary>
     public const string AppMessage = "app_message";
 
-    /// <summary>Every kind this build knows, in the order of the poll lists.</summary>
-    public static readonly IReadOnlyList<string> Known = [..All, AppMessage];
+    /// <summary>
+    /// replay_saved: a replay requested with save_replay was written or failed (IStewardReplaySaver). Offered only with a
+    /// replay plugin loaded, so it is not in <see cref="All"/>.
+    /// </summary>
+    public const string ReplaySaved = "replay_saved";
 
-    /// <summary>What this build reports now: <see cref="All"/>, plus app_message while the app messages are on.</summary>
-    public static IReadOnlyList<string> Reported(bool appMessages) => appMessages ? Known : All;
+    /// <summary>Every kind this build knows, in the order of the poll lists.</summary>
+    public static readonly IReadOnlyList<string> Known = [..All, AppMessage, ReplaySaved];
+
+    /// <summary>What this build reports now: <see cref="All"/>, plus app_message while the app messages are on and replay_saved with a replay plugin.</summary>
+    public static IReadOnlyList<string> Reported(bool appMessages, bool replays = false)
+    {
+        if (appMessages && replays)
+            return Known;
+        if (!appMessages && !replays)
+            return All;
+        return appMessages ? [..All, AppMessage] : [..All, ReplaySaved];
+    }
 }
 
 internal static class StewardEventReasons

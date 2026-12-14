@@ -3,6 +3,13 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- ACPitwall can save replays: the Steward bridge command `save_replay` saves a window of the replay buffer around an event (also a moment that is still ahead) and the server event `replay_saved` reports the file; both are offered only with ReplayPlugin loaded.
+- Replays name their drivers: the replay header holds the names ACPitwall gives, else the shortened client name of the driver in the slot (`M. Wernersbach`), an empty slot `-`, instead of `AssettoServer App Missing (n)`.
+- New `ReplayPlugin` option `DefaultSaveSeconds` (default 30) sets the length of `/replay` without arguments.
+- `MaxSavedReplays` leaves the replays that ACPitwall saved (a replay id at the end of the file name) alone.
+
 ## v1.8.0 (2026-12-14)
 
 - `AI_CACHE_DIRECTORY` sets the directory of the AI spline cache; the cache is written atomically, a broken one is rebuilt, and each reuse refreshes its modification time.

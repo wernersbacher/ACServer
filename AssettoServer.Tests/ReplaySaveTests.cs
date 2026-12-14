@@ -171,7 +171,7 @@ public class ReplaySaveTests
         }
     }
 
-    private sealed record ReadCar(string? Model, string? Skin, uint FrameCount, KunosReplayCarFrame[] Frames);
+    private sealed record ReadCar(string? Model, string? Skin, uint FrameCount, KunosReplayCarFrame[] Frames, string? Driver = null);
 
     private sealed record ReadReplay(uint Version, double IntervalMs, string Track, string TrackConfig, uint Cars,
         uint CurrentIndex, uint RecordedFrames, ReadCar[] CarData, byte[] Raw);
@@ -198,7 +198,7 @@ public class ReplaySaveTests
         for (var c = 0; c < cars; c++)
         {
             var model = ReadACString(reader);
-            ReadACString(reader); // driver
+            var driver = ReadACString(reader);
             ReadACString(reader); // nation
             ReadACString(reader); // team
             var skin = ReadACString(reader);
@@ -208,7 +208,7 @@ public class ReplaySaveTests
             var frames = new KunosReplayCarFrame[frameCount];
             reader.Read(MemoryMarshal.AsBytes(frames.AsSpan()));
             reader.ReadInt32(); // wing data
-            carData[c] = new ReadCar(model, skin, frameCount, frames);
+            carData[c] = new ReadCar(model, skin, frameCount, frames, driver);
         }
 
         return new ReadReplay(version, interval, track, trackConfig, cars, currentIndex, recorded, carData, raw);
@@ -352,6 +352,176 @@ public class ReplaySaveTests
             await rig.Service.SaveCommandReplayAsync(10, 3);
 
         Assert.That(Directory.GetFiles(Path.Join(_directory, "replays"), "replay_*.acreplay.zip"), Has.Length.EqualTo(2));
+    }
+
+    private const string Id1 = "0123456789abcdef0123456789abcdef";
+
+    private static string NewId(int n) => n.ToString("x32");
+
+    private static async Task<StewardReplaySaved> NextSavedAsync(Rig rig, Func<StewardReplayResponse> request)
+    {
+        var done = new TaskCompletionSource<StewardReplaySaved>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Service.Saved += (_, saved) => done.TrySetResult(saved);
+        Assert.That(request().Status, Is.EqualTo(StewardReplayStatus.Accepted));
+        return await done.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Test]
+    public async Task ARequestedReplayIsSavedOnceTheWindowEndedWithTheGivenNames()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, FeedSeconds);
+        rig.Session.Now = 70_000; // the event is "now", 5 s of the window are still to come
+        var directory = Path.Join(_directory, "replays");
+
+        var done = new TaskCompletionSource<StewardReplaySaved>(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Service.Saved += (_, saved) => done.TrySetResult(saved);
+        var response = rig.Service.Request(new StewardReplayRequest(Id1, 2, 10_000, 5_000, null,
+            new Dictionary<int, string> { [0] = "M. Wernersbach", [2] = "Jörg Äpfel" }));
+        Assert.That(response.Status, Is.EqualTo(StewardReplayStatus.Accepted));
+
+        await Task.Delay(300);
+        Assert.That(done.Task.IsCompleted, Is.False, "nothing is written before the window ended");
+        Assert.That(Directory.Exists(directory) ? Directory.GetFiles(directory) : [], Is.Empty);
+        Assert.That(rig.Segments.PauseCleanup, Is.True, "the segments of the window stay while the save waits");
+
+        rig.Session.Now = 75_000;
+        var saved = await done.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.That(saved.Ok, Is.True, saved.Error);
+        Assert.That(saved.ReplayId, Is.EqualTo(Id1));
+        Assert.That((saved.StartMs, saved.EndMs), Is.EqualTo((60_000L, 75_000L)));
+        Assert.That(saved.File, Does.Match(@"^replay_\d{8}T\d{6}_2_" + Id1 + @"\.acreplay\.zip$"));
+        var archive = Path.Join(directory, saved.File);
+        Assert.That(saved.Size, Is.EqualTo(new FileInfo(archive).Length));
+        Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(1));
+
+        var replay = ReadKunos(ReadSingleEntry(archive));
+        AssertFrames(replay, 15_000 / FrameIntervalMs, 60_000);
+        // names of the command win; a slot without a name and without a driver is "-"; the header is plain ASCII
+        Assert.That(replay.CarData.Select(c => c.Driver), Is.EqualTo(new[] { "M. Wernersbach", "-", "Jorg Apfel" }));
+        await Task.Delay(100);
+        Assert.That(rig.Segments.PauseCleanup, Is.False);
+    }
+
+    [Test]
+    public async Task ARequestedReplayInThePastIsSavedAtOnce()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, FeedSeconds);
+
+        var saved = await NextSavedAsync(rig, () => rig.Service.Request(new StewardReplayRequest(Id1, 1, 8_000, 2_000, 50_000, new Dictionary<int, string>())));
+
+        Assert.That(saved.Ok, Is.True, saved.Error);
+        Assert.That((saved.StartMs, saved.EndMs), Is.EqualTo((42_000L, 52_000L)));
+        AssertFrames(ReadKunos(ReadSingleEntry(Path.Join(_directory, "replays", saved.File!))), 10_000 / FrameIntervalMs, 42_000);
+    }
+
+    [Test]
+    public async Task AWindowStartingBeforeTheServerTimeZeroIsClamped()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, 10);
+
+        var saved = await NextSavedAsync(rig, () => rig.Service.Request(new StewardReplayRequest(Id1, 0, 8_000, 2_000, 3_000, new Dictionary<int, string>())));
+
+        Assert.That(saved.Ok, Is.True, saved.Error);
+        Assert.That(saved.StartMs, Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task AWindowThatFellOutOfTheBufferFailsAtOnce()
+    {
+        var rig = await CreateRigAsync(c => c.ReplayDurationSeconds = 60);
+        Feed(rig, FeedSeconds);
+        Assert.That(rig.Segments.Segments.TryPeek(out var oldest) && oldest.StartTime > 4_000, Is.True);
+
+        var response = rig.Service.Request(new StewardReplayRequest(Id1, 1, 4_000, 1_000, 5_000, new Dictionary<int, string>()));
+
+        Assert.That(response.Status, Is.EqualTo(StewardReplayStatus.Failed));
+        Assert.That(Directory.Exists(Path.Join(_directory, "replays")) ? Directory.GetFiles(Path.Join(_directory, "replays")) : [], Is.Empty);
+    }
+
+    [Test]
+    public async Task InvalidWindowsAndTakenIdsAreRefused()
+    {
+        var rig = await CreateRigAsync(c => c.ReplayDurationSeconds = 60);
+        Feed(rig, FeedSeconds);
+        var none = new Dictionary<int, string>();
+
+        Assert.That(rig.Service.BufferMilliseconds, Is.EqualTo(60_000));
+        Assert.That(rig.Service.Request(new StewardReplayRequest(Id1, 1, 50_000, 10_001, null, none)).Status, Is.EqualTo(StewardReplayStatus.Invalid));
+        Assert.That(rig.Service.Request(new StewardReplayRequest(Id1, 1, 0, 1_000, null, none)).Status, Is.EqualTo(StewardReplayStatus.Invalid));
+        Assert.That(rig.Service.Request(new StewardReplayRequest(Id1, 1, 1_000, 1_000, rig.Session.Now + 60_000, none)).Status, Is.EqualTo(StewardReplayStatus.Invalid));
+
+        Assert.That(rig.Service.Request(new StewardReplayRequest(Id1, 1, 1_000, 5_000, null, none)).Status, Is.EqualTo(StewardReplayStatus.Accepted));
+        var again = rig.Service.Request(new StewardReplayRequest(Id1, 2, 1_000, 5_000, null, none));
+        Assert.That(again.Status, Is.EqualTo(StewardReplayStatus.Invalid));
+        Assert.That(again.Detail, Does.Contain("replayId"));
+    }
+
+    [Test]
+    public async Task AFullQueueIsBusy()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, FeedSeconds);
+        var none = new Dictionary<int, string>();
+
+        for (var i = 1; i <= ReplayService.MaxPendingSaves; i++)
+            Assert.That(rig.Service.Request(new StewardReplayRequest(NewId(i), 1, 1_000, 5_000, null, none)).Status, Is.EqualTo(StewardReplayStatus.Accepted), $"request {i}");
+
+        Assert.That(rig.Service.Request(new StewardReplayRequest(NewId(99), 1, 1_000, 5_000, null, none)).Status, Is.EqualTo(StewardReplayStatus.Busy));
+    }
+
+    [Test]
+    public async Task AFailedSaveIsReportedWithItsError()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, 5);
+        var saved = await NextSavedAsync(rig, () => rig.Service.Request(new StewardReplayRequest(Id1, 1, 1_000, 1_000, 3_000, new Dictionary<int, string>())));
+        Assert.That(saved.Ok, Is.True, saved.Error);
+
+        Directory.Delete(Path.Join(_directory, "replays"), true);
+        File.WriteAllText(Path.Join(_directory, "replays"), "a file where the directory should be");
+        var failed = await NextSavedAsync(rig, () => rig.Service.Request(new StewardReplayRequest(NewId(2), 1, 1_000, 1_000, 3_000, new Dictionary<int, string>())));
+
+        Assert.That(failed.Ok, Is.False);
+        Assert.That(failed.Error, Is.Not.Empty);
+        Assert.That(failed.File, Is.Null);
+        File.Delete(Path.Join(_directory, "replays"));
+    }
+
+    [Test]
+    public async Task AdminReplaysGetTheNamesOfTheirDrivers()
+    {
+        var rig = await CreateRigAsync();
+        Feed(rig, 20);
+
+        var path = Path.Join(_directory, "replays", "replay_admin.acreplay");
+        await rig.Service.SaveReplayAsync(0, 10_000, 1, path);
+
+        // nobody is connected: every slot is empty (the old placeholder "AssettoServer App Missing" is gone)
+        Assert.That(ReadKunos(ReadSingleEntry(path + ".zip")).CarData.Select(c => c.Driver), Is.All.EqualTo("-"));
+    }
+
+    [Test]
+    public async Task ReplaysOfAcpitwallAreNotPruned()
+    {
+        var rig = await CreateRigAsync(c => c.MaxSavedReplays = 1);
+        Feed(rig, 30);
+        var directory = Path.Join(_directory, "replays");
+        Directory.CreateDirectory(directory);
+        var managed = Enumerable.Range(1, 3).Select(i => Path.Join(directory, $"replay_2026010100000{i}_{i}_{NewId(i)}.acreplay.zip")).ToArray();
+        foreach (var file in managed) File.WriteAllText(file, "x");
+        File.WriteAllText(Path.Join(directory, "replay_20260101000009_0.acreplay.zip"), "old admin replay");
+        File.SetLastWriteTimeUtc(Path.Join(directory, "replay_20260101000009_0.acreplay.zip"), new DateTime(2026, 1, 1, 0, 0, 9, DateTimeKind.Utc));
+
+        await rig.Service.SaveReplayAsync(10, 0, Path.Join(directory, "replay_20260101000010_0.acreplay"));
+
+        var names = Directory.GetFiles(directory).Select(Path.GetFileName).ToArray();
+        Assert.That(names, Is.SupersetOf(managed.Select(Path.GetFileName)));
+        Assert.That(names, Does.Contain("replay_20260101000010_0.acreplay.zip"));
+        Assert.That(names, Does.Not.Contain("replay_20260101000009_0.acreplay.zip"));
     }
 
     [Test]

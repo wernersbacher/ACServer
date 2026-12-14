@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Encodings.Web;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading.Tasks;
@@ -17,6 +18,11 @@ namespace AssettoServer.Server;
 /// <param name="Id">ACPitwall's idempotency key: a command whose id was seen is answered with the first result, not run again.</param>
 /// <param name="Guid">SteamID64 as a string (JSON numbers lose precision above 2^53).</param>
 /// <param name="SessionIndex">set_session: index of the session in the configuration.</param>
+/// <param name="ReplayId">save_replay: 32 lowercase hex characters.</param>
+/// <param name="BeforeMs">save_replay: milliseconds before <paramref name="AtMs"/> that are saved.</param>
+/// <param name="AfterMs">save_replay: milliseconds after <paramref name="AtMs"/> that are saved.</param>
+/// <param name="AtMs">save_replay: server time of the event, null: now.</param>
+/// <param name="Names">save_replay: short driver names by car id (as a string).</param>
 internal sealed record StewardCommand(
     string? Id,
     string? Type,
@@ -29,7 +35,12 @@ internal sealed record StewardCommand(
     string? Reason = null,
     bool Kick = false,
     string? Payload = null,
-    int? SessionIndex = null);
+    int? SessionIndex = null,
+    string? ReplayId = null,
+    int? BeforeMs = null,
+    int? AfterMs = null,
+    long? AtMs = null,
+    Dictionary<string, string>? Names = null);
 
 /// <param name="Error">One of <see cref="StewardCommandErrors"/>, null when Ok.</param>
 /// <param name="Detail">English text for logs and admins.</param>
@@ -59,8 +70,24 @@ internal static class StewardCommandTypes
     /// </summary>
     public const string AppMessage = "app_message";
 
-    /// <summary>What this build runs now: <see cref="All"/>, plus app_message while the app messages are on.</summary>
-    public static IReadOnlyList<string> Offered(bool appMessages) => appMessages ? [..All, AppMessage] : All;
+    /// <summary>
+    /// save_replay: saves a window of the replay buffer (IStewardReplaySaver). Offered only while a replay plugin is
+    /// loaded, so it is not in <see cref="All"/>.
+    /// </summary>
+    public const string SaveReplay = "save_replay";
+
+    /// <summary>What this build runs now: <see cref="All"/>, plus app_message while the app messages are on and save_replay with a replay plugin.</summary>
+    public static IReadOnlyList<string> Offered(bool appMessages, bool replays = false)
+    {
+        if (!appMessages && !replays)
+            return All;
+        var offered = new List<string>(All);
+        if (appMessages)
+            offered.Add(AppMessage);
+        if (replays)
+            offered.Add(SaveReplay);
+        return offered;
+    }
 }
 
 internal static class StewardCommandErrors
@@ -81,7 +108,7 @@ internal static class StewardCommandErrors
     public const string Failed = "failed";
     /// <summary>
     /// app_message: the client's outgoing queue has no room for the frames now (a slow connection); nothing was sent and the
-    /// client stays connected. ACPitwall treats it like a failed send.
+    /// client stays connected. ACPitwall treats it like a failed send. save_replay: too many replays wait to be saved.
     /// </summary>
     public const string Busy = "busy";
 }
@@ -134,6 +161,15 @@ internal interface IStewardCommandTarget
 
     /// <summary>Sends the message to the Steward app of the car.</summary>
     StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) => StewardAppSendResult.Stale;
+
+    /// <summary>A replay plugin is loaded (an <see cref="IStewardReplaySaver"/> exists): save_replay is offered.</summary>
+    bool ReplaySaveSupported => false;
+
+    /// <summary>The replay buffer's length in milliseconds (the longest window save_replay accepts).</summary>
+    int ReplayBufferMilliseconds => 0;
+
+    /// <summary>Queues the replay: answers at once, saves later.</summary>
+    StewardReplayResponse SaveReplay(StewardReplayRequest request) => new(StewardReplayStatus.Invalid, "no replay plugin");
 }
 
 /// <summary>What became of a session command.</summary>
@@ -180,6 +216,9 @@ internal sealed class StewardCommandExecutor
 
     /// <summary>The app messages are on: app_message is offered as command and as server event.</summary>
     public bool AppMessages => _target.AppMessagesSupported;
+
+    /// <summary>A replay plugin is loaded: save_replay is offered as command and replay_saved as server event.</summary>
+    public bool Replays => _target.ReplaySaveSupported;
 
     public async Task<StewardCommandResult> ExecuteAsync(StewardCommand command)
     {
@@ -245,6 +284,9 @@ internal sealed class StewardCommandExecutor
                     return Error(StewardCommandErrors.Invalid, $"sessionIndex must be 0 to {_target.SessionCount - 1}");
                 return Session(id, _target.SetSession(index));
         }
+
+        if (command.Type == StewardCommandTypes.SaveReplay)
+            return SaveReplay(id, command);
 
         var appMessage = command.Type == StewardCommandTypes.AppMessage && _target.AppMessagesSupported;
         if (!appMessage && !StewardCommandTypes.All.Contains(command.Type ?? ""))
@@ -345,6 +387,54 @@ internal sealed class StewardCommandExecutor
             return acted(true, "sent to the pits; collisions stay on (minimum CSP version below 0.2.8)");
 
         return acted(_target.SetCollisions(carId, guid, false), "sent to the pits, collisions off");
+    }
+
+    internal const int MaxReplayNameLength = 32;
+    private static readonly Regex ReplayIdPattern = new("^[0-9a-f]{32}$", RegexOptions.CultureInvariant);
+
+    /// <summary>save_replay names no driver (carId is the camera target): guid is not checked against a driver.</summary>
+    private StewardCommandResult SaveReplay(string id, StewardCommand command)
+    {
+        StewardCommandResult Error(string error, string detail) => new(id, false, error, detail);
+
+        if (!_target.ReplaySaveSupported)
+            return Error(StewardCommandErrors.Unsupported, "this build has no replay plugin loaded");
+        if (command.ReplayId is not { } replayId || !ReplayIdPattern.IsMatch(replayId))
+            return Error(StewardCommandErrors.Invalid, "replayId must be 32 lowercase hexadecimal characters");
+        if (command.CarId is not { } carId || carId < 0 || carId >= _target.CarCount)
+            return Error(StewardCommandErrors.Invalid, $"carId must be 0 to {_target.CarCount - 1}");
+        if (command.BeforeMs is not { } before || before <= 0 || command.AfterMs is not { } after || after <= 0)
+            return Error(StewardCommandErrors.Invalid, "beforeMs and afterMs must be greater than 0");
+        var buffer = _target.ReplayBufferMilliseconds;
+        if ((long)before + after > buffer)
+            return Error(StewardCommandErrors.Invalid, $"beforeMs + afterMs may not be more than the replay buffer ({buffer} ms)");
+        if (command.AtMs is < 0)
+            return Error(StewardCommandErrors.Invalid, "atMs must be a server time (0 or more) or null");
+
+        var names = new Dictionary<int, string>();
+        if (command.Names is { } given)
+        {
+            if (given.Count > _target.CarCount)
+                return Error(StewardCommandErrors.Invalid, $"names may have at most {_target.CarCount} entries");
+            foreach (var (key, value) in given)
+            {
+                if (!int.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var nameCar) || nameCar >= _target.CarCount)
+                    return Error(StewardCommandErrors.Invalid, "names: every key must be a car id");
+                if (value is null || value.Length > MaxReplayNameLength || value.Any(char.IsControl))
+                    return Error(StewardCommandErrors.Invalid, $"names: the name of car {nameCar} must have at most {MaxReplayNameLength} printable characters");
+                if (value.Length > 0)
+                    names[nameCar] = value;
+            }
+        }
+
+        var response = _target.SaveReplay(new StewardReplayRequest(replayId, carId, before, after, command.AtMs, names));
+        return response.Status switch
+        {
+            StewardReplayStatus.Accepted => new(id, true, Detail: response.Detail),
+            StewardReplayStatus.Busy => Error(StewardCommandErrors.Busy, response.Detail ?? "too many replays wait to be saved"),
+            StewardReplayStatus.Failed => Error(StewardCommandErrors.Failed, response.Detail ?? "the replay could not be saved"),
+            _ => Error(StewardCommandErrors.Invalid, response.Detail ?? "invalid replay request")
+        };
     }
 
     private static StewardCommandResult Session(string id, StewardSessionChange change) => change switch

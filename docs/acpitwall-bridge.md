@@ -69,6 +69,7 @@ Every command but `broadcast` and the session commands (`next_session`, `restart
 | `kick` | `reason` (optional) | Kicks the driver. |
 | `ban` | `reason` (optional) | Bans the driver (blacklist, as `/ban`). |
 | `app_message` | `payload` | Message to the Steward app of the car, only while the app messages are on ("App messages" below). |
+| `save_replay` | `replayId`, `carId`, `beforeMs`, `afterMs`, `atMs`, `names`; no `guid` | Saves a replay of the window [`atMs` - `beforeMs`, `atMs` + `afterMs`) to `<OutputDirectory>/replay_<yyyyMMddTHHmmss>_<carId>_<replayId>.acreplay.zip`, only with the ReplayPlugin loaded (otherwise it is not in `capabilities` and answers `unsupported`). See "Replays" below. |
 | `next_session` | no car | Moves on to the next session (as the admin command `/next_session`). On the last session without `LOOP_MODE` no session follows: unlike `/next_session` the command changes nothing and the server keeps running (`failed`, `detail` says so). |
 | `restart_session` | no car | Restarts the session (as `/restart_session`). |
 | `set_session` | `sessionIndex` (index of the session in the configuration), no car | Switches to that session. |
@@ -134,7 +135,21 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 | `jump` | `x`/`y`/`z` (where it was), `toX`/`toY`/`toZ` (where it landed), `speedKmh` (before), `speedAfterKmh`, `stepMs`, `landing` (`pits`, `track`, `unknown`) | the car moved between two position updates far more than it can have driven |
 | `incident` | `otherCarId`, `speedKmh`, `x`/`y`/`z` (of the first collision), `fromMs`, `toMs`, `contacts`, `cars` (see Incidents) | a clip of the movement of the cars involved in a collision, 5 s before the first collision to 2 s after the latest; `carId`/`guid` are the car that reported the first collision, `serverTimeMs` when the server received that report |
 | `app_message` | `payload` (the app's message) | a message of the driver's Steward app, only while the app messages are on ("App messages" below) |
+| `replay_saved` | `replayId`, `ok`, `file`, `size`, `error`, `startMs`, `endMs` | a replay requested with `save_replay` was written or failed, only with the ReplayPlugin loaded ("Replays" below) |
 | `connection_quality` | `reason` (`period`, `ghost_started`, `ghost_ended`), `intervalMs`, `pingMs`, `pingSamples`, `pingMaxMs`, `jitterMs`, `clockOffsetMs`, `clockOffsetChangeMs`, `updatesPerSec`, `staleUpdates`, `gapMaxMs`, `ghostPhases`, `ghostMs`, `ghosted` | every 10 s per driver, and when a ghost phase of the driver starts or ends (see Connection quality) |
+
+### Replays
+
+`save_replay` (with the ReplayPlugin; the plugin registers an `IStewardReplaySaver`, the core never references it) names the car the camera follows in `carId` (0 to the number of cars; the car need not be driven, `guid` is not used), `replayId` (32 lowercase hexadecimal characters, `invalid` otherwise), the window with `beforeMs` and `afterMs` (both above 0, together at most `ReplayDurationSeconds` of the plugin) around `atMs` (server time in ms as in the events, `null`: now; at most 10 s in the future; a start before server time 0 is clamped to 0) and `names`, an object car id (string) -> short name (at most 32 printable characters, at most one entry per car, `invalid` otherwise; an empty name is ignored).
+
+```json
+{"id": "...", "type": "save_replay", "replayId": "0123456789abcdef0123456789abcdef", "carId": 3,
+ "beforeMs": 15000, "afterMs": 10000, "atMs": 912345, "names": {"0": "M. Wernersbach", "3": "Max M."}}
+```
+
+AssettoServer answers at once and never holds the command channel: `ok` means queued. Errors: `invalid` (also: the `replayId` is in use by a queued replay or a file), `unsupported` (no replay plugin), `failed` (the start of the window is no longer in the replay buffer), `busy` (10 replays already wait). The replay is written once server time reached `atMs` + `afterMs`; the segments of the buffer are kept until then. The file name has the `replayId` as suffix; the plugin's `MaxSavedReplays` ignores such files, ACPitwall manages them. In the header the driver name of car i is `names[i]` if given, else the client's name shortened to "M. Wernersbach" (first initial, last word; one word stays) of the driver in the slot at the end of the window, `-` for an empty slot; all names are folded to ASCII (the writer counts characters, not bytes). `/replay` of an admin uses the fallback names, with `DefaultSaveSeconds` (default 30) as its default length.
+
+The event `replay_saved` (only while asked for, offered in `eventCapabilities` only with the plugin) follows when the file is written or the save failed: `{"kind": "replay_saved", "carId": 3, "guid": "7656...", "session": 2, "sessionIndex": 1, "serverTimeMs": ..., "wallTimeMs": ..., "replayId": "...", "ok": true, "file": "replay_20261214T120000_3_<replayId>.acreplay.zip", "size": 1234567, "startMs": 897345, "endMs": 922345}`, on failure `ok: false`, `error` (English text) and no `file`/`size`. `carId` is the camera car, `guid` its driver at that moment (`"0"` if nobody drives it), `session`/`sessionIndex` those at that moment: the event belongs to the `replayId`, not to the session, and is sent even if the driver left. `startMs`/`endMs` are the saved window in server time.
 
 ### Positions
 

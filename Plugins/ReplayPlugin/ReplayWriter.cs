@@ -91,7 +91,26 @@ public class ReplayWriter
         return totalCount;
     }
 
-    public void WriteReplay(long startTime, long endTime, byte targetSessionId, string outputPath)
+    /// <summary>The player info index of the last frame in [startTime, endTime): who drove which car at the end of the window.</summary>
+    private static uint? LastPlayerInfoIndex(long startTime, long endTime, List<ReplaySegment> segments)
+    {
+        for (var i = segments.Count - 1; i >= 0; i--)
+        {
+            uint? last = null;
+            using var accessor = segments[i].CreateAccessor();
+            foreach (var frame in accessor)
+            {
+                if (frame.Header.ServerTime >= startTime && frame.Header.ServerTime < endTime)
+                    last = frame.Header.PlayerInfoIndex;
+            }
+
+            if (last != null) return last;
+        }
+
+        return null;
+    }
+
+    public void WriteReplay(long startTime, long endTime, byte targetSessionId, string outputPath, IReadOnlyDictionary<int, string>? names = null)
     {
         var segments = _segmentManager.Segments
             .SkipWhile(s => s.EndTime < startTime)
@@ -132,13 +151,14 @@ public class ReplayWriter
                 file.Seek(Unsafe.SizeOf<KunosReplayTrackFrame>() * totalCount, SeekOrigin.Current);
 
 
+                var drivers = _metadata.PlayerInfosAt(LastPlayerInfoIndex(startTime, endTime, segments) ?? _metadata.Index);
                 var carFramePositions = new List<long>();
                 for (int i = 0; i < _entryCarManager.EntryCars.Length; i++)
                 {
                     var carHeader = new KunosReplayCarHeader
                     {
                         CarId = _entryCarManager.EntryCars[i].Model,
-                        DriverName = $"AssettoServer App Missing ({i})",
+                        DriverName = ReplayDriverNames.ForSlot(names?.GetValueOrDefault(i), drivers?.GetValueOrDefault((byte)i)?.Name),
                         CarSkinId = _entryCarManager.EntryCars[i].Skin,
                         CarFrames = totalCount
                     };

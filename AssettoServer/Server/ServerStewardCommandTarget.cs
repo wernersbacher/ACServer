@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using AssettoServer.Network.Tcp;
 using AssettoServer.Server.Configuration;
@@ -13,10 +15,12 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
     private readonly SessionManager _sessionManager;
     private readonly ACServerConfiguration _configuration;
     private readonly StewardAppMessages? _appMessages;
+    private readonly IStewardReplaySaver? _replaySaver;
 
     public ServerStewardCommandTarget(EntryCarManager entryCarManager, SessionManager sessionManager, ACServerConfiguration configuration,
-        StewardAppMessages appMessages)
+        StewardAppMessages appMessages, IEnumerable<IStewardReplaySaver> replaySavers)
     {
+        _replaySaver = replaySavers.FirstOrDefault();
         _entryCarManager = entryCarManager;
         _sessionManager = sessionManager;
         _configuration = configuration;
@@ -97,6 +101,13 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
 
     public StewardAppSendResult SendAppMessage(int carId, ulong guid, string payload) =>
         Client(carId, guid) is { } client && _appMessages != null ? _appMessages.Send(client, payload) : StewardAppSendResult.Stale;
+
+    public bool ReplaySaveSupported => _replaySaver != null;
+
+    public int ReplayBufferMilliseconds => _replaySaver?.BufferMilliseconds ?? 0;
+
+    public StewardReplayResponse SaveReplay(StewardReplayRequest request) =>
+        _replaySaver?.Request(request) ?? new StewardReplayResponse(StewardReplayStatus.Invalid, "no replay plugin");
 
     public async Task<bool> BanAsync(int carId, ulong guid, string? reason)
     {

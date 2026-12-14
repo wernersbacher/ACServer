@@ -42,6 +42,9 @@ public class ReplayMetadataProvider
         };
     }
 
+    /// <summary>The names of the drivers by car id as they were at the player info index of a frame; null if that state is gone.</summary>
+    public IReadOnlyDictionary<byte, ReplayPlayerInfo>? PlayerInfosAt(uint index) => PlayerInfos.GetValueOrDefault(index);
+
     public void Cleanup(uint before)
     {
         var toDelete = PlayerInfos.Keys.Where(key => key < before);
