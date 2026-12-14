@@ -174,24 +174,22 @@ public class AiBehavior : BackgroundService
         _aiMinDistanceToPlayer.Clear();
         _playerMinDistanceToAi.Clear();
 
+        var aiParams = _configuration.Extra.AiParams;
         foreach (var entryCar in _entryCarManager.EntryCars)
         {
-            var (currentSplinePointId, _) = _spline.WorldToSpline(entryCar.Status.Position);
-            var drivingTheRightWay = Vector3.Dot(_spline.Operations.GetForwardVector(currentSplinePointId), entryCar.Status.Velocity) > 0;
-
-            if (!entryCar.AiControlled
-                && entryCar.Client?.HasSentFirstUpdate == true
-                && _sessionManager.ServerTimeMilliseconds - entryCar.LastActiveTime < _configuration.Extra.AiParams.PlayerAfkTimeoutMilliseconds
-                && (_configuration.Extra.AiParams.TwoWayTraffic || _configuration.Extra.AiParams.WrongWayTraffic || drivingTheRightWay))
-            {
-                _playerCars.Add(entryCar);
-            }
-            else if (entryCar.AiControlled)
+            if (entryCar.AiControlled)
             {
                 entryCar.RemoveUnsafeStates();
                 entryCar.GetInitializedStates(_initializedAiStates, _uninitializedAiStates);
             }
-            
+            else if (IsSpawnTarget(entryCar.Client?.HasSentFirstUpdate == true,
+                         _sessionManager.ServerTimeMilliseconds - entryCar.LastActiveTime,
+                         aiParams.PlayerAfkTimeoutMilliseconds,
+                         aiParams.TwoWayTraffic || aiParams.WrongWayTraffic,
+                         () => IsDrivingTheRightWay(entryCar)))
+            {
+                _playerCars.Add(entryCar);
+            }
         }
 
         _aiStateCountMetric.Set(_initializedAiStates.Count);
@@ -291,6 +289,24 @@ public class AiBehavior : BackgroundService
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether a player car can get AI spawned around it: connected and sending, not AFK and, unless traffic runs in
+    /// both directions, driving the right way. <paramref name="drivingTheRightWay"/> needs a nearest-point lookup on
+    /// the spline, which is expensive on a large network and from a position far off it (empty and AI slots sit at
+    /// the origin), so it is only evaluated for a car that passes every other check.
+    /// </summary>
+    internal static bool IsSpawnTarget(bool hasSentFirstUpdate, long millisecondsSinceActive, float afkTimeoutMilliseconds,
+        bool anyDirection, Func<bool> drivingTheRightWay)
+        => hasSentFirstUpdate
+           && millisecondsSinceActive < afkTimeoutMilliseconds
+           && (anyDirection || drivingTheRightWay());
+
+    private bool IsDrivingTheRightWay(EntryCar entryCar)
+    {
+        var (currentSplinePointId, _) = _spline.WorldToSpline(entryCar.Status.Position);
+        return Vector3.Dot(_spline.Operations.GetForwardVector(currentSplinePointId), entryCar.Status.Velocity) > 0;
     }
 
     private AiState? FindClosestAiState(int pointId, bool forward)
