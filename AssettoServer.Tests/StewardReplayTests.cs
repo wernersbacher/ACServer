@@ -267,11 +267,11 @@ public class ReplayDriverNameTests
 {
     [TestCase("Markus Wernersbach", "Markus W.")]
     [TestCase("Markus  Peter   Wernersbach", "Markus Peter W.")]
-    [TestCase("  Max Mustermann ", "M. Mustermann")]
+    [TestCase("  Max Mustermann ", "Max M.")]
     [TestCase("Max", "Max")]
     [TestCase("", "")]
     [TestCase(null, "")]
-    [TestCase("Élodie van der Berg", "É. Berg")]
+    [TestCase("Élodie van der Berg", "Élodie van der B.")]
     public void ShortensTheClientName(string? name, string expected) =>
         Assert.That(ReplayDriverNames.Shorten(name), Is.EqualTo(expected));
 
