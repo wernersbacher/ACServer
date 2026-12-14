@@ -377,7 +377,7 @@ public class ReplaySaveTests
         var done = new TaskCompletionSource<StewardReplaySaved>(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Service.Saved += (_, saved) => done.TrySetResult(saved);
         var response = rig.Service.Request(new StewardReplayRequest(Id1, 2, 10_000, 5_000, null,
-            new Dictionary<int, string> { [0] = "M. Wernersbach", [2] = "Jörg Äpfel" }));
+            new Dictionary<int, string> { [0] = "Markus W.", [2] = "Jörg Äpfel" }));
         Assert.That(response.Status, Is.EqualTo(StewardReplayStatus.Accepted));
 
         await Task.Delay(300);
@@ -399,7 +399,7 @@ public class ReplaySaveTests
         var replay = ReadKunos(ReadSingleEntry(archive));
         AssertFrames(replay, 15_000 / FrameIntervalMs, 60_000);
         // names of the command win; a slot without a name and without a driver is "-"; the header is plain ASCII
-        Assert.That(replay.CarData.Select(c => c.Driver), Is.EqualTo(new[] { "M. Wernersbach", "-", "Jorg Apfel" }));
+        Assert.That(replay.CarData.Select(c => c.Driver), Is.EqualTo(new[] { "Markus W.", "-", "Jorg Apfel" }));
         await Task.Delay(100);
         Assert.That(rig.Segments.PauseCleanup, Is.False);
     }

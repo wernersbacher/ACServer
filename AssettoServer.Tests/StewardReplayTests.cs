@@ -48,13 +48,13 @@ public class StewardReplayCommandTests
     [Test]
     public void ParsesTheCommandFromJson()
     {
-        const string json = """{"id":"c1","type":"save_replay","replayId":"0123456789abcdef0123456789abcdef","carId":2,"beforeMs":15000,"afterMs":10000,"atMs":null,"names":{"0":"M. Wernersbach","3":"Max"}}""";
+        const string json = """{"id":"c1","type":"save_replay","replayId":"0123456789abcdef0123456789abcdef","carId":2,"beforeMs":15000,"afterMs":10000,"atMs":null,"names":{"0":"Markus W.","3":"Max"}}""";
 
         var command = JsonSerializer.Deserialize<StewardCommand>(json, StewardCommandJson.Options)!;
 
         Assert.That(command.Type, Is.EqualTo("save_replay"));
         Assert.That((command.ReplayId, command.CarId, command.BeforeMs, command.AfterMs, command.AtMs), Is.EqualTo((ReplayId, 2, 15_000, 10_000, (long?)null)));
-        Assert.That(command.Names, Is.EqualTo(new Dictionary<string, string> { ["0"] = "M. Wernersbach", ["3"] = "Max" }));
+        Assert.That(command.Names, Is.EqualTo(new Dictionary<string, string> { ["0"] = "Markus W.", ["3"] = "Max" }));
     }
 
     [Test]
@@ -62,12 +62,12 @@ public class StewardReplayCommandTests
     {
         var target = new ReplayTarget();
 
-        var result = await new StewardCommandExecutor(target).ExecuteAsync(Save(names: new() { ["0"] = "M. Wernersbach", ["3"] = "" }));
+        var result = await new StewardCommandExecutor(target).ExecuteAsync(Save(names: new() { ["0"] = "Markus W.", ["3"] = "" }));
 
         Assert.That(result, Is.EqualTo(new StewardCommandResult("c1", true)));
         var request = target.Requests.Single();
         Assert.That((request.ReplayId, request.CarId, request.BeforeMs, request.AfterMs, request.AtMs), Is.EqualTo((ReplayId, 2, 15_000, 10_000, (long?)500_000)));
-        Assert.That(request.Names, Is.EqualTo(new Dictionary<int, string> { [0] = "M. Wernersbach" }), "an empty name means the driver's name");
+        Assert.That(request.Names, Is.EqualTo(new Dictionary<int, string> { [0] = "Markus W." }), "an empty name means the driver's name");
     }
 
     [Test]
@@ -265,8 +265,8 @@ public class StewardReplayEventTests
 
 public class ReplayDriverNameTests
 {
-    [TestCase("Markus Wernersbach", "M. Wernersbach")]
-    [TestCase("Markus  Peter   Wernersbach", "M. Wernersbach")]
+    [TestCase("Markus Wernersbach", "Markus W.")]
+    [TestCase("Markus  Peter   Wernersbach", "Markus Peter W.")]
     [TestCase("  Max Mustermann ", "M. Mustermann")]
     [TestCase("Max", "Max")]
     [TestCase("", "")]
@@ -290,8 +290,8 @@ public class ReplayDriverNameTests
     public void AGivenNameWinsThenTheDriverThenTheEmptySlot()
     {
         Assert.That(ReplayDriverNames.ForSlot("M. W.", "Markus Wernersbach"), Is.EqualTo("M. W."));
-        Assert.That(ReplayDriverNames.ForSlot(null, "Markus Wernersbach"), Is.EqualTo("M. Wernersbach"));
-        Assert.That(ReplayDriverNames.ForSlot("", "Markus Wernersbach"), Is.EqualTo("M. Wernersbach"));
+        Assert.That(ReplayDriverNames.ForSlot(null, "Markus Wernersbach"), Is.EqualTo("Markus W."));
+        Assert.That(ReplayDriverNames.ForSlot("", "Markus Wernersbach"), Is.EqualTo("Markus W."));
         Assert.That(ReplayDriverNames.ForSlot(null, null), Is.EqualTo(ReplayDriverNames.EmptySlot));
         Assert.That(ReplayDriverNames.ForSlot(null, "  "), Is.EqualTo("-"));
     }

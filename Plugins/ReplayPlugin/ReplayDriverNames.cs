@@ -12,7 +12,8 @@ public static partial class ReplayDriverNames
 
     public const int MaxLength = 32;
 
-    /// <summary>"Markus Wernersbach" becomes "M. Wernersbach": the initial of the first word, a dot, the last word. One word stays.</summary>
+    /// <summary>"Markus Wernersbach" becomes "Markus W.": the last word is cut to its initial and a dot, as ACPitwall shortens
+    /// names. One word stays.</summary>
     public static string Shorten(string? name)
     {
         var words = (name ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
@@ -20,7 +21,7 @@ public static partial class ReplayDriverNames
         {
             0 => "",
             1 => words[0],
-            _ => $"{FirstLetter(words[0])}. {words[^1]}"
+            _ => $"{string.Join(' ', words[..^1])} {FirstLetter(words[^1])}."
         };
     }
 
