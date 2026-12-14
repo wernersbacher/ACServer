@@ -212,8 +212,14 @@ public class FastLaneParser
             _ => throw new InvalidOperationException($"Unknown spline version {version}")
         };
 
+        return CreateFastLane(name, points, _configuration.Extra.AiParams.SmoothCamber, _logger);
+    }
+
+    /// <summary>Links the parsed points of one spline file (previous, next, segment length) and closes it into a loop when its ends meet</summary>
+    internal static FastLane CreateFastLane(string name, SplinePoint[] points, bool smoothCamber, ILogger logger)
+    {
         MovingAverage? avg = null;
-        if (_configuration.Extra.AiParams.SmoothCamber)
+        if (smoothCamber)
         {
             avg = new MovingAverage(5);
         }
@@ -223,7 +229,7 @@ public class FastLaneParser
             // For point-to-point splines the last point might be completely off
             if (i == points.Length - 1 && points[i].Radius < 1)
             {
-                _logger.Debug("Resetting radius of last spline point");
+                logger.Debug("Resetting radius of last spline point");
                 points[i].Radius = 1000;
             }
 
@@ -245,7 +251,7 @@ public class FastLaneParser
             points[0].PreviousId = -1;
             points[^1].NextId = -1;
             points[^1].Length = 1;
-            _logger.Debug("Distance between spline start and end too big, not closing loop");
+            logger.Debug("Distance between spline start and end too big, not closing loop");
         }
 
         return new FastLane

@@ -10,7 +10,6 @@ using AssettoServer.Shared.Model;
 using AssettoServer.Shared.Network.Packets.Outgoing;
 using AssettoServer.Shared.Utils;
 using AssettoServer.Utils;
-using JPBotelho;
 using Serilog;
 using SunCalcNet.Model;
 
@@ -21,15 +20,7 @@ public class AiState : IDisposable
     public CarStatus Status { get; } = new();
     public bool Initialized { get; private set; }
 
-    public int CurrentSplinePointId
-    {
-        get;
-        private set
-        {
-            _spline.SlowestAiStates.Move(this, field, value);
-            field = value;
-        }
-    }
+    public int CurrentSplinePointId => _follower.CurrentPointId;
 
     public long SpawnProtectionEnds { get; set; }
     public float SafetyDistanceSquared { get; set; } = 20 * 20;
@@ -45,11 +36,8 @@ public class AiState : IDisposable
 
     private const float WalkingSpeed = 10 / 3.6f;
 
-    private Vector3 _startTangent;
-    private Vector3 _endTangent;
+    private readonly AiSplineFollower _follower;
 
-    private float _currentVecLength;
-    private float _currentVecProgress;
     private long _lastTick;
     private bool _stoppedForObstacle;
     private long _stoppedForObstacleSince;
@@ -102,6 +90,9 @@ public class AiState : IDisposable
         _entryCarManager = entryCarManager;
         _spline = spline;
         _junctionEvaluator = new JunctionEvaluator(spline);
+        _follower = new AiSplineFollower(spline, _junctionEvaluator,
+            (oldPointId, newPointId) => _spline.SlowestAiStates.Move(this, oldPointId, newPointId),
+            OnPointEntered);
 
         _lastTick = _sessionManager.ServerTimeMilliseconds;
     }
@@ -145,15 +136,8 @@ public class AiState : IDisposable
 
     public void Teleport(int pointId)
     {
-        _junctionEvaluator.Clear();
-        CurrentSplinePointId = pointId;
-        if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPointId))
-            throw new InvalidOperationException($"Cannot get next spline point for {CurrentSplinePointId}");
-        _currentVecLength = (_spline.Points[nextPointId].Position - _spline.Points[CurrentSplinePointId].Position).Length();
-        _currentVecProgress = 0;
-            
-        CalculateTangents();
-        
+        _follower.Teleport(pointId);
+
         SetRandomSpeed();
         SetRandomColor();
 
@@ -189,80 +173,26 @@ public class AiState : IDisposable
         Update();
     }
 
-    private void CalculateTangents()
+    private void OnPointEntered(int pointId, float segmentLength)
     {
-        if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPointId))
-            throw new InvalidOperationException("Cannot get next spline point");
+        if (_junctionPassed)
+        {
+            _endIndicatorDistance -= segmentLength;
 
-        var points = _spline.Points;
-        
-        if (_junctionEvaluator.TryPrevious(CurrentSplinePointId, out var previousPointId))
-        {
-            _startTangent = (points[nextPointId].Position - points[previousPointId].Position) * 0.5f;
-        }
-        else
-        {
-            _startTangent = (points[nextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
-
-        if (_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextNextPointId, 2))
-        {
-            _endTangent = (points[nextNextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
-        else
-        {
-            _endTangent = (points[nextPointId].Position - points[CurrentSplinePointId].Position) * 0.5f;
-        }
-    }
-
-    private bool Move(float progress)
-    {
-        var points = _spline.Points;
-        var junctions = _spline.Junctions;
-        
-        bool recalculateTangents = false;
-        while (progress > _currentVecLength)
-        {
-            progress -= _currentVecLength;
-                
-            if (!_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPointId)
-                || !_junctionEvaluator.TryNext(nextPointId, out var nextNextPointId))
+            if (_endIndicatorDistance < 0)
             {
-                return false;
-            }
-
-            CurrentSplinePointId = nextPointId;
-            _currentVecLength = (points[nextNextPointId].Position - points[CurrentSplinePointId].Position).Length();
-            recalculateTangents = true;
-
-            if (_junctionPassed)
-            {
-                _endIndicatorDistance -= _currentVecLength;
-
-                if (_endIndicatorDistance < 0)
-                {
-                    _indicator = 0;
-                    _junctionPassed = false;
-                    _endIndicatorDistance = 0;
-                }
-            }
-                
-            if (_nextJunctionId >= 0 && points[CurrentSplinePointId].JunctionEndId == _nextJunctionId)
-            {
-                _junctionPassed = true;
-                _endIndicatorDistance = junctions[_nextJunctionId].IndicateDistancePost;
-                _nextJunctionId = -1;
+                _indicator = 0;
+                _junctionPassed = false;
+                _endIndicatorDistance = 0;
             }
         }
 
-        if (recalculateTangents)
+        if (_nextJunctionId >= 0 && _spline.Points[pointId].JunctionEndId == _nextJunctionId)
         {
-            CalculateTangents();
+            _junctionPassed = true;
+            _endIndicatorDistance = _spline.Junctions[_nextJunctionId].IndicateDistancePost;
+            _nextJunctionId = -1;
         }
-
-        _currentVecProgress = progress;
-
-        return true;
     }
 
     public bool CanSpawn(int spawnPointId, AiState? previousAi, AiState? nextAi)
@@ -601,33 +531,22 @@ public class AiState : IDisposable
         }
 
         float moveMeters = (dt / 1000.0f) * CurrentSpeed;
-        if (!Move(_currentVecProgress + moveMeters) || !_junctionEvaluator.TryNext(CurrentSplinePointId, out var nextPoint))
+        if (!_follower.Advance(moveMeters) || !_follower.TryGetPose(out var position, out var direction))
         {
             Log.Debug("Car {SessionId} reached spline end, despawning", EntryCar.SessionId);
             Despawn();
             return;
         }
 
-        CatmullRom.CatmullRomPoint smoothPos = CatmullRom.Evaluate(ops.Points[CurrentSplinePointId].Position, 
-            ops.Points[nextPoint].Position, 
-            _startTangent, 
-            _endTangent, 
-            _currentVecProgress / _currentVecLength);
-            
-        Vector3 rotation = new Vector3
-        {
-            X = MathF.Atan2(smoothPos.Tangent.Z, smoothPos.Tangent.X) - MathF.PI / 2,
-            Y = (MathF.Atan2(new Vector2(smoothPos.Tangent.Z, smoothPos.Tangent.X).Length(), smoothPos.Tangent.Y) - MathF.PI / 2) * -1f,
-            Z = ops.GetCamber(CurrentSplinePointId, _currentVecProgress / _currentVecLength)
-        };
+        Vector3 rotation = AiSplineFollower.ToRotation(direction, ops.GetCamber(CurrentSplinePointId, _follower.SegmentT));
 
         float tyreAngularSpeed = GetTyreAngularSpeed(CurrentSpeed, EntryCar.TyreDiameterMeters);
         byte encodedTyreAngularSpeed =  (byte) (Math.Clamp(MathF.Round(MathF.Log10(tyreAngularSpeed + 1.0f) * 20.0f) * Math.Sign(tyreAngularSpeed), -100.0f, 154.0f) + 100.0f);
 
         Status.Timestamp = _sessionManager.ServerTimeMilliseconds;
-        Status.Position = smoothPos.Position with { Y = smoothPos.Position.Y + EntryCar.AiSplineHeightOffsetMeters };
+        Status.Position = position with { Y = position.Y + EntryCar.AiSplineHeightOffsetMeters };
         Status.Rotation = rotation;
-        Status.Velocity = smoothPos.Tangent * CurrentSpeed;
+        Status.Velocity = direction * CurrentSpeed;
         Status.SteerAngle = 127;
         Status.WheelAngle = 127;
         Status.TyreAngularSpeed[0] = encodedTyreAngularSpeed;
