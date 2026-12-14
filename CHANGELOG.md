@@ -6,6 +6,7 @@ the upstream commit it is based on.
 ## Unreleased
 
 - Fix AI cars turning around for a moment on straight roads where spline points are unevenly spaced or duplicated (spline tangents scaled to the segment length, duplicate points skipped).
+- AI cars send their heading in (-π, π] like players' cars instead of down to -3π/2.
 
 ## v1.6.0 (2026-12-13)
 

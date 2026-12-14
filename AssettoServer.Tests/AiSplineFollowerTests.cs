@@ -217,6 +217,7 @@ public class AiSplineFollowerTests
         AssertStraightDrive(Drive(follower, 30), direction);
     }
 
+    /// <summary>
     /// A straight spline shorter than 50 m: the parser closes it into a loop because its ends are close, so its first
     /// point has the last point (ahead of it) as its predecessor.
     /// </summary>
@@ -252,6 +253,18 @@ public class AiSplineFollowerTests
         Assert.That(points[spline.Id("track", 0)].PreviousId, Is.EqualTo(spline.Id("track", 198)));
     }
 
+    [TestCaseSource(nameof(Headings))]
+    public void HeadingIsSentInTheRangeOfTheClients(float heading)
+    {
+        // Players' cars send their heading in (-pi, pi]; a heading outside makes a car spin when interpolated
+        for (float offset = -0.5f; offset <= 0.5f; offset += 0.25f)
+        {
+            var rotation = AiSplineFollower.ToRotation(Direction(heading + offset), 0);
+            Assert.That(rotation.X, Is.GreaterThan(-MathF.PI).And.LessThanOrEqualTo(MathF.PI), $"heading {heading + offset}");
+        }
+    }
+
+    [Test]
     public void HeadingFollowsTheDrivingDirection()
     {
         for (float heading = 0; heading < 360; heading += 7.5f)

@@ -212,12 +212,20 @@ public sealed class AiSplineFollower
 
     private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-    /// <summary>Rotation (heading, pitch, roll) in the format of the position updates for a driving direction</summary>
+    /// <summary>
+    /// Rotation (heading, pitch, roll) in the format of the position updates for a driving direction. The heading is in
+    /// (-pi, pi] like the one players' cars send: atan2 - pi/2 alone reaches down to -3pi/2, so a car driving towards -X
+    /// would jump by a full turn between two updates.
+    /// </summary>
     public static Vector3 ToRotation(Vector3 direction, float camber)
     {
+        float heading = MathF.Atan2(direction.Z, direction.X) - MathF.PI / 2;
+        if (heading <= -MathF.PI)
+            heading += 2 * MathF.PI;
+
         return new Vector3
         {
-            X = MathF.Atan2(direction.Z, direction.X) - MathF.PI / 2,
+            X = heading,
             Y = (MathF.Atan2(new Vector2(direction.Z, direction.X).Length(), direction.Y) - MathF.PI / 2) * -1f,
             Z = camber
         };
