@@ -13,9 +13,7 @@
   <Project Path="Plugins\RaceChallengePlugin\RaceChallengePlugin.csproj" />
   <Project Path="Plugins\RandomWeatherPlugin\RandomWeatherPlugin.csproj" />
   <Project Path="Plugins\ScheduledWeatherPlugin\ScheduledWeatherPlugin.csproj" />
-  <Project Path="Plugins\ReplayPlugin\ReplayPlugin.csproj">
-    <Build Project="false" />
-  </Project>
+  <Project Path="Plugins\ReplayPlugin\ReplayPlugin.csproj" />
   <Project Path="Plugins\ReportPlugin\ReportPlugin.csproj" />
   <Project Path="Plugins\SamplePlugin\SamplePlugin.csproj" />
   <Project Path="Plugins\TagModePlugin\TagModePlugin.csproj" />
