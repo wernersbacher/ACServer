@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.9.0 (2026-12-14)
 
 - ACPitwall can save replays: the Steward bridge command `save_replay` saves a window of the replay buffer around an event (also a moment that is still ahead) and the server event `replay_saved` reports the file; both are offered only with ReplayPlugin loaded.
 - Replays name their drivers: the replay header holds the names ACPitwall gives, else the shortened client name of the driver in the slot (`Markus W.`), an empty slot `-`, instead of `AssettoServer App Missing (n)`.
