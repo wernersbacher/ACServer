@@ -50,6 +50,14 @@ internal interface IStewardIncidentSink
 /// of a car already in an open incident (the mirrored report of the other client, repeated contacts, a pile-up) goes
 /// into that incident; one connecting two open incidents merges them into the older one.
 ///
+/// A collision that comes more than <see cref="SplitAfterMs"/> after the first one of an open incident would have too
+/// little time left in it to show its aftermath. It closes the open incidents of its two cars that are that old (their
+/// clips end now and are emitted before the new one's) and goes into the younger open incident of the other car if there
+/// is one, else into a new incident. A new one takes a token of the reporting car as always; without one the collision stays
+/// in the old incident (two old ones merge), so it is never lost. Room is no reason to stay: closing frees an incident
+/// and the slot of a car in it. So every collision in an incident has its aftermath for at least
+/// <see cref="MaxIncidentMs"/> - <see cref="SplitAfterMs"/>, unless the incident is closed early or no token is left.
+///
 /// Memory is fixed and allocated once, when the recorder is first enabled; an update allocates nothing. The spacing of
 /// the samples kept is at least <see cref="MinSpacingMs"/> (three quarters of the configured client send interval, at
 /// most <see cref="MaxRateHz"/>), so a client that sends faster than configured cannot shorten its history:
@@ -57,9 +65,9 @@ internal interface IStewardIncidentSink
 /// <item>ring per car: <see cref="RingCapacity"/> = ceil(<see cref="HistoryMs"/> / spacing) + 1 samples of 40 bytes
 /// (30 Hz: 201 samples, 8 KB; at most 401 samples, 16 KB at 60 Hz and more);</item>
 /// <item>participant slots: <see cref="MaxSlots"/> of <see cref="SlotCapacity"/> = <see cref="RingCapacity"/> +
-/// ceil(<see cref="MaxIncidentMs"/> / spacing) + 1 samples (30 Hz: 24 × 402 × 40 B = 386 KB; at most 24 × 802 × 40 B =
-/// 770 KB);</item>
-/// <item>worst case: 255 cars at 60 Hz: 4.1 MB + 770 KB; 24 cars at 30 Hz: 193 KB + 386 KB.</item>
+/// ceil(<see cref="MaxIncidentMs"/> / spacing) + 1 samples (30 Hz: 48 × 602 × 40 B = 1.2 MB; at most 48 × 1202 × 40 B =
+/// 2.3 MB);</item>
+/// <item>worst case: 255 cars at 60 Hz: 4.1 MB + 2.3 MB; 24 cars at 30 Hz: 193 KB + 1.2 MB.</item>
 /// </list>
 ///
 /// Samples are taken only from accepted position updates (the caller hands in the applied ones), with a sample time
@@ -74,18 +82,25 @@ internal sealed class StewardIncidentRecorder
     /// <summary>How much history before a collision a clip has (ms), the span of the ring buffer of a car.</summary>
     public const long HistoryMs = 5000;
     /// <summary>How long after its latest collision an incident is recorded (ms) ...</summary>
-    public const long PostMs = 2000;
-    /// <summary>... but at most this long after its first (ms): a clip spans at most <see cref="HistoryMs"/> + this.</summary>
-    public const long MaxIncidentMs = 5000;
+    public const long PostMs = 8000;
+    /// <summary>... but at most this long after its first (ms): a clip spans at most <see cref="HistoryMs"/> + this. ACPitwall refuses a clip that ends later than 10 s after its first collision.</summary>
+    public const long MaxIncidentMs = 10_000;
+    /// <summary>A collision later than this after the first one of an open incident (ms) closes it and goes into another.</summary>
+    public const long SplitAfterMs = 5000;
     /// <summary>The highest client send rate recorded at full rate (Hz); faster updates are thinned.</summary>
     public const int MaxRateHz = 60;
     /// <summary>The spacing kept is this share of the send interval, so jitter and a slightly faster client lose nothing.</summary>
     public const double SpacingShare = 0.75;
-    public const int MaxOpenIncidents = 8;
+    /// <summary>Open incidents. One stays open for 8 to 10 s, so this allows about two new ones per second; all of them fit into the event queue (<see cref="StewardEventQueue.MaxQueuedIncidents"/>) when a new session closes them at once.</summary>
+    public const int MaxOpenIncidents = 16;
     public const int MaxParticipants = 8;
-    public const int MaxSlots = 24;
+    /// <summary>Recorded cars in all open incidents (three per incident on average).</summary>
+    public const int MaxSlots = 48;
     public const int MaxContacts = 64;
-    /// <summary>The most samples per car in an emitted clip (more are thinned evenly), so the event stays far below the body limit.</summary>
+    /// <summary>
+    /// The most samples per car in an emitted clip (more are thinned evenly), so the event stays far below the body limit.
+    /// Over the longest clip (15 s) that is one every 38 ms on average and never a gap above 75 ms for a steady sender.
+    /// </summary>
     public const int MaxSamplesPerCar = 400;
     /// <summary>Incidents a car can open at once ...</summary>
     public const double OpenBurst = 3;
@@ -168,7 +183,7 @@ internal sealed class StewardIncidentRecorder
     public long FixedBytes => (long)(_carCount * RingCapacity + MaxSlots * SlotCapacity) * System.Runtime.CompilerServices.Unsafe.SizeOf<StewardClipSample>();
     /// <summary>Whether the rings and slots are allocated (only once the recorder was enabled).</summary>
     public bool Allocated => _incidents.Length > 0;
-    /// <summary>Incidents not opened since the start (car limit, all incidents or slots in use).</summary>
+    /// <summary>Collisions that went into no incident since the start (car limit, all incidents or slots in use).</summary>
     public long Refused { get; private set; }
     /// <summary>Open incidents.</summary>
     public int OpenIncidents => _open;
@@ -314,7 +329,7 @@ internal sealed class StewardIncidentRecorder
                 return false;
             var now = _clock();
             closed = Expire(now);
-            taken = Take(car, guid, otherCar, otherGuid, speedKmh, position, session, sessionIndex, now);
+            taken = Take(car, guid, otherCar, otherGuid, speedKmh, position, session, sessionIndex, now, ref closed);
         }
         Emit(closed);
         return taken;
@@ -331,7 +346,8 @@ internal sealed class StewardIncidentRecorder
         Emit(closed);
     }
 
-    private bool Take(int car, ulong guid, int? otherCar, ulong otherGuid, float speedKmh, Vector3 position, int session, int sessionIndex, long now)
+    private bool Take(int car, ulong guid, int? otherCar, ulong otherGuid, float speedKmh, Vector3 position, int session, int sessionIndex, long now,
+        ref List<StewardIncidentClip>? closed)
     {
         if (_guids[car] != guid)
             return false; // a report of a driver the recorder does not know (yet)
@@ -340,11 +356,24 @@ internal sealed class StewardIncidentRecorder
         var a = IncidentOf(car);
         var b = other >= 0 ? IncidentOf(other) : -1;
 
+        var paid = false;
+        if (TooOld(a, now) || TooOld(b, now))
+        {
+            // too little time is left in an old incident: the collision goes into the young one of the other car or a new one
+            var young = (a >= 0 && !TooOld(a, now)) || (b >= 0 && !TooOld(b, now));
+            if (young || (paid = TakeToken(ref _cars[car], now)))
+            {
+                CloseTooOld(a, b, now, ref closed);
+                a = IncidentOf(car);
+                b = other >= 0 ? IncidentOf(other) : -1;
+            }
+        }
+
         int target;
         if (a < 0 && b < 0)
         {
             target = Array.FindIndex(_incidents, i => !i.Open);
-            if (target < 0 || FreeSlot() < 0 || !TakeToken(ref _cars[car], now))
+            if (target < 0 || FreeSlot() < 0 || !(paid || TakeToken(ref _cars[car], now)))
             {
                 Refused++;
                 return false;
@@ -380,6 +409,20 @@ internal sealed class StewardIncidentRecorder
             incident.Contacts[incident.ContactCount++] = new StewardIncidentContact(now, car, otherCar, speedKmh, position);
         incident.Deadline = Math.Min(Math.Max(incident.Deadline, now + PostMs), incident.First + MaxIncidentMs);
         return true;
+    }
+
+    /// <summary>Whether the incident (-1: none) started too long ago to take another collision.</summary>
+    private bool TooOld(int incident, long now) => incident >= 0 && now - _incidents[incident].First > SplitAfterMs;
+
+    /// <summary>Closes those of the incidents a and b that are too old, the older one first; their clips end now.</summary>
+    private void CloseTooOld(int a, int b, long now, ref List<StewardIncidentClip>? closed)
+    {
+        if (a >= 0 && b >= 0 && _incidents[b].First < _incidents[a].First)
+            (a, b) = (b, a);
+        if (TooOld(a, now))
+            (closed ??= []).Add(Close(a, now));
+        if (b != a && TooOld(b, now))
+            (closed ??= []).Add(Close(b, now));
     }
 
     private bool TakeToken(ref CarState c, long now)
