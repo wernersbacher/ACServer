@@ -76,6 +76,8 @@ internal sealed record StewardEvent(string Kind, int CarId, string Guid, int Ses
     public StewardIncidentContacts? Contacts { get; init; }
     /// <summary>incident: the involved cars and their movement (<see cref="StewardIncidentCar"/>).</summary>
     public IReadOnlyList<StewardIncidentCar>? Cars { get; init; }
+    /// <summary>incident: the cars around the involved ones and their movement, nearest first (empty: none).</summary>
+    public IReadOnlyList<StewardIncidentCar>? Nearby { get; init; }
     /// <summary>replay_saved: the replayId of the save_replay command, whether the file was written, its name (no directory) and size, or why not.</summary>
     public string? ReplayId { get; init; }
     public bool? Ok { get; init; }
@@ -186,8 +188,8 @@ internal static class StewardEventReasons
 internal sealed class StewardEventQueue
 {
     internal const int DefaultCapacity = 1024;
-    /// <summary>At most this many incident events wait (each up to a few hundred KB); with one more the oldest incident is dropped and counted.</summary>
-    internal const int MaxQueuedIncidents = 16;
+    /// <summary>At most this many incident events wait (each up to 512 KB of JSON; enough for all a new session closes at once, <see cref="StewardIncidentRecorder.MaxOpenIncidents"/>); with one more the oldest incident is dropped and counted.</summary>
+    internal const int MaxQueuedIncidents = 64;
 
     private readonly Lock _lock = new();
     private readonly Queue<StewardEvent> _events = new();

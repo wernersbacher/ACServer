@@ -120,24 +120,21 @@ internal sealed class ServerStewardIncidentRecorder : IStewardIncidentSink, IDis
             e = e.WithPosition(first.Position) with { OtherCarId = first.OtherCarId, SpeedKmh = first.SpeedKmh };
         }
 
-        var cars = new StewardIncidentCar[clip.Cars.Length];
-        for (var i = 0; i < cars.Length; i++)
-        {
-            var track = clip.Cars[i];
-            cars[i] = new StewardIncidentCar(track.CarId, track.Guid.ToString(CultureInfo.InvariantCulture), new StewardClipSamples(track.Samples, clip.TimeMs))
-            {
-                Left = track.Left ? true : null,
-            };
-        }
-
         return e with
         {
             FromMs = clip.FromMs - clip.TimeMs,
             ToMs = clip.ToMs - clip.TimeMs,
             Contacts = new StewardIncidentContacts(clip.Contacts, clip.TimeMs),
-            Cars = cars,
+            Cars = Cars(clip.Cars, clip.TimeMs),
+            Nearby = Cars(clip.Nearby, clip.TimeMs),
         };
     }
+
+    private static StewardIncidentCar[] Cars(StewardIncidentTrack[] tracks, long baseMs) =>
+        Array.ConvertAll(tracks, track => new StewardIncidentCar(track.CarId, track.Guid.ToString(CultureInfo.InvariantCulture), new StewardClipSamples(track.Samples, baseMs))
+        {
+            Left = track.Left ? true : null,
+        });
 
     public void Dispose() => _timer.Dispose();
 }

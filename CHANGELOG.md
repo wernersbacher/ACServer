@@ -5,7 +5,8 @@ the upstream commit it is based on.
 
 ## Unreleased
 
-- The `incident` clips for ACPitwall show the aftermath of a contact: they run until 8 s after the latest collision (at most 10 s after the first), and a collision more than 5 s after the first gets a clip of its own. Up to 16 incidents (48 cars) are recorded at once.
+- The `incident` clips for ACPitwall show the aftermath of a contact: they run until 8 s after the latest collision (at most 10 s after the first), and a collision more than 5 s after the first gets a clip of its own that runs in parallel. Up to 64 incidents with 16 involved cars each are recorded at once.
+- The `incident` clips also hold the cars within 300 m of the collision (new field `nearby`, up to 40 cars at about 10 Hz).
 
 ## v1.9.0 (2026-12-14)
 

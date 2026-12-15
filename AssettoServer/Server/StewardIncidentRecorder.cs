@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -24,16 +25,17 @@ internal struct StewardClipSample
 /// <summary>A collision report in an incident: when the server received it, the reporting car, the other car (null: the environment), the relative speed and where.</summary>
 internal readonly record struct StewardIncidentContact(long TimeMs, int CarId, int? OtherCarId, float SpeedKmh, Vector3 Position);
 
-/// <summary>The movement of one involved car in an incident: the driver at the time of the collision, whether the driver left (or the car changed hands) before the clip ended, and the samples, oldest first.</summary>
+/// <summary>The movement of one car in an incident: the driver at the time of the collision, whether the driver left (or the car changed hands) before the clip ended, and the samples, oldest first.</summary>
 internal sealed record StewardIncidentTrack(int CarId, ulong Guid, bool Left, StewardClipSample[] Samples);
 
 /// <summary>
 /// A closed incident of <see cref="StewardIncidentRecorder"/>: the car that reported the first collision (with its
 /// driver, bridge session and session index at that moment), the time of the first collision (server ms), the clip
-/// window (server ms), the collisions and the movement of the involved cars.
+/// window (server ms), the collisions, the movement of the involved cars and that of the cars around them (nearest
+/// first).
 /// </summary>
 internal sealed record StewardIncidentClip(int CarId, ulong Guid, int Session, int SessionIndex, long TimeMs, long FromMs, long ToMs,
-    StewardIncidentContact[] Contacts, StewardIncidentTrack[] Cars);
+    StewardIncidentContact[] Contacts, StewardIncidentTrack[] Cars, StewardIncidentTrack[] Nearby);
 
 /// <summary>Takes the incidents of <see cref="StewardIncidentRecorder"/>. Called without the recorder's lock held, only when an incident closed.</summary>
 internal interface IStewardIncidentSink
@@ -43,90 +45,120 @@ internal interface IStewardIncidentSink
 
 /// <summary>
 /// Records short clips of collisions for ACPitwall's Steward (docs/acpitwall-bridge.md, "Incidents"). While enabled it
-/// keeps the last <see cref="HistoryMs"/> of position samples of every connected car in a ring buffer per car. A
-/// collision opens an incident with the reporting car and the other car (if any, and only with a connected driver):
-/// their history is copied into a participant slot and their samples are appended until the incident closes,
-/// <see cref="PostMs"/> after its latest collision but at most <see cref="MaxIncidentMs"/> after its first. A collision
-/// of a car already in an open incident (the mirrored report of the other client, repeated contacts, a pile-up) goes
-/// into that incident; one connecting two open incidents merges them into the older one.
+/// keeps the last <see cref="RingMs"/> of position samples of every connected car in a ring buffer per car, enough for
+/// the longest clip. An incident is only metadata (its collisions, its cars and which samples of a ring are theirs);
+/// the samples are read from the rings when it closes. So a car can be in any number of open incidents, and they never
+/// affect each other.
 ///
-/// A collision that comes more than <see cref="SplitAfterMs"/> after the first one of an open incident would have too
-/// little time left in it to show its aftermath. It closes the open incidents of its two cars that are that old (their
-/// clips end now and are emitted before the new one's) and goes into the younger open incident of the other car if there
-/// is one, else into a new incident. A new one takes a token of the reporting car as always; without one the collision stays
-/// in the old incident (two old ones merge), so it is never lost. Room is no reason to stay: closing frees an incident
-/// and the slot of a car in it. So every collision in an incident has its aftermath for at least
-/// <see cref="MaxIncidentMs"/> - <see cref="SplitAfterMs"/>, unless the incident is closed early or no token is left.
+/// A collision goes into the open incident one of its two cars is involved in if that began at most <see cref="JoinMs"/>
+/// ago (repeated contacts, a pile-up); one connecting two such incidents merges them into the older one. Otherwise it
+/// opens an incident, whatever older ones its cars are in. The mirrored report of the other client (within
+/// <see cref="MirrorMs"/>, each report matches one) always goes where the first report went. An incident is recorded
+/// until <see cref="PostMs"/> after its latest collision but at most <see cref="MaxIncidentMs"/> after its first, and
+/// closes <see cref="LateMs"/> later, when the updates of its last moment have arrived. Only a new session ends it earlier.
+///
+/// Every collision also adds the cars with a connected driver within <see cref="NearbyRadius"/> of an involved car at
+/// that moment, for the whole window. One that then collides with an involved car becomes involved itself.
+///
+/// The samples of a car are numbered; a driver change, a clock jump or a new session begins a new part, and an incident
+/// keeps the part it recorded: leaving ends it for the open incidents, but what they need stays in the ring and the
+/// next driver's samples are never mixed in.
 ///
 /// Memory is fixed and allocated once, when the recorder is first enabled; an update allocates nothing. The spacing of
 /// the samples kept is at least <see cref="MinSpacingMs"/> (three quarters of the configured client send interval, at
 /// most <see cref="MaxRateHz"/>), so a client that sends faster than configured cannot shorten its history:
 /// <list type="bullet">
-/// <item>ring per car: <see cref="RingCapacity"/> = ceil(<see cref="HistoryMs"/> / spacing) + 1 samples of 40 bytes
-/// (30 Hz: 201 samples, 8 KB; at most 401 samples, 16 KB at 60 Hz and more);</item>
-/// <item>participant slots: <see cref="MaxSlots"/> of <see cref="SlotCapacity"/> = <see cref="RingCapacity"/> +
-/// ceil(<see cref="MaxIncidentMs"/> / spacing) + 1 samples (30 Hz: 48 × 602 × 40 B = 1.2 MB; at most 48 × 1202 × 40 B =
-/// 2.3 MB);</item>
-/// <item>worst case: 255 cars at 60 Hz: 4.1 MB + 2.3 MB; 24 cars at 30 Hz: 193 KB + 1.2 MB.</item>
+/// <item>ring per car: <see cref="RingCapacity"/> = ceil(<see cref="RingMs"/> / spacing) + 1 samples of 40 bytes
+/// (30 Hz: 641 samples, 26 KB; at most 1281 samples, 51 KB at 60 Hz and more);</item>
+/// <item>incidents: <see cref="MaxOpenIncidents"/> of 5.3 KB (0.34 MB);</item>
+/// <item>in all: 24 cars at 30 Hz 1.0 MB, 64 cars at 30 Hz 2.0 MB, worst case 255 cars at 60 Hz 13.4 MB.</item>
 /// </list>
 ///
 /// Samples are taken only from accepted position updates (the caller hands in the applied ones), with a sample time
 /// that never runs backwards; one more than <see cref="ClockJumpMs"/> behind the latest one is a clock discontinuity
-/// and drops the car's history (and ends its part of an open incident). Limits: <see cref="MaxOpenIncidents"/> open
-/// incidents, <see cref="MaxParticipants"/> cars per incident (<see cref="MaxSlots"/> in all), <see cref="MaxContacts"/>
-/// collisions listed per incident, and a car opens at most <see cref="OpenBurst"/> incidents at once and one more every
-/// <see cref="OpenRefillMs"/> (a token bucket; joining an open incident is free). Thread safe (one lock).
+/// and begins a new part. Limits: <see cref="MaxOpenIncidents"/> open incidents, <see cref="MaxInvolved"/> involved and
+/// <see cref="MaxNearby"/> surrounding cars (the nearest) and <see cref="MaxContacts"/> collisions listed per incident,
+/// <see cref="MaxSamplesPerClip"/> samples per clip, and a car opens at most <see cref="OpenBurst"/> incidents at once and
+/// one more every <see cref="OpenRefillMs"/>. A driver opens at most one incident per <see cref="JoinMs"/> anyway, so that
+/// token bucket only stops a client that reconnects. Thread safe (one lock).
 /// </summary>
 internal sealed class StewardIncidentRecorder
 {
-    /// <summary>How much history before a collision a clip has (ms), the span of the ring buffer of a car.</summary>
+    /// <summary>How much history before its first collision a clip has (ms).</summary>
     public const long HistoryMs = 5000;
     /// <summary>How long after its latest collision an incident is recorded (ms) ...</summary>
     public const long PostMs = 8000;
     /// <summary>... but at most this long after its first (ms): a clip spans at most <see cref="HistoryMs"/> + this. ACPitwall refuses a clip that ends later than 10 s after its first collision.</summary>
     public const long MaxIncidentMs = 10_000;
-    /// <summary>A collision later than this after the first one of an open incident (ms) closes it and goes into another.</summary>
-    public const long SplitAfterMs = 5000;
+    /// <summary>A collision goes into an incident that began at most this long ago (ms), so it has at least <see cref="MaxIncidentMs"/> - this of aftermath.</summary>
+    public const long JoinMs = 5000;
+    /// <summary>The report of the other client of the same contact arrives within this time (ms).</summary>
+    public const long MirrorMs = 500;
+    /// <summary>An incident closes this long after its end (ms): the updates of its last moment are still on their way.</summary>
+    public const long LateMs = 500;
+    /// <summary>The span of the ring buffer of a car (ms): the longest clip, the late updates and 500 ms for the poll.</summary>
+    public const long RingMs = HistoryMs + MaxIncidentMs + LateMs + 500;
+    /// <summary>Cars within this horizontal distance (m) of an involved car at a collision are recorded as well.</summary>
+    public const float NearbyRadius = 300;
     /// <summary>The highest client send rate recorded at full rate (Hz); faster updates are thinned.</summary>
     public const int MaxRateHz = 60;
     /// <summary>The spacing kept is this share of the send interval, so jitter and a slightly faster client lose nothing.</summary>
     public const double SpacingShare = 0.75;
-    /// <summary>Open incidents. One stays open for 8 to 10 s, so this allows about two new ones per second; all of them fit into the event queue (<see cref="StewardEventQueue.MaxQueuedIncidents"/>) when a new session closes them at once.</summary>
-    public const int MaxOpenIncidents = 16;
-    public const int MaxParticipants = 8;
-    /// <summary>Recorded cars in all open incidents (three per incident on average).</summary>
-    public const int MaxSlots = 48;
-    public const int MaxContacts = 64;
     /// <summary>
-    /// The most samples per car in an emitted clip (more are thinned evenly), so the event stays far below the body limit.
-    /// Over the longest clip (15 s) that is one every 38 ms on average and never a gap above 75 ms for a steady sender.
+    /// Open incidents. A pair in constant contact has two open at any time (briefly three), so this is enough for a first
+    /// lap with 64 cars all in pairs; all of them fit into the event queue
+    /// (<see cref="StewardEventQueue.MaxQueuedIncidents"/>) when a new session closes them at once.
     /// </summary>
+    public const int MaxOpenIncidents = 64;
+    /// <summary>Involved cars per incident (a car whose driver changed counts twice); ACPitwall refuses a clip with more.</summary>
+    public const int MaxInvolved = 16;
+    public const int MaxNearby = 40;
+    public const int MaxContacts = 64;
+    /// <summary>The most samples of an involved car in a clip; more are thinned evenly (over the longest clip one every 38 ms). ACPitwall refuses more.</summary>
     public const int MaxSamplesPerCar = 400;
+    /// <summary>Surrounding cars are thinned to this spacing (ms) ...</summary>
+    public const long NearbySpacingMs = 100;
+    /// <summary>... and further, down to this many samples (5 Hz over the longest clip), where the clip would get too large.</summary>
+    public const int MinNearbySamples = 75;
+    /// <summary>The most samples in a clip. One takes at most 74 bytes of JSON, so the event fits into a batch (<see cref="StewardEventStream.MaxBatchBytes"/>).</summary>
+    public const int MaxSamplesPerClip = 6800;
     /// <summary>Incidents a car can open at once ...</summary>
     public const double OpenBurst = 3;
     /// <summary>... and one more every this long (ms).</summary>
-    public const long OpenRefillMs = 20_000;
+    public const long OpenRefillMs = JoinMs;
     /// <summary>A sample this far (ms) behind the car's latest one is a clock discontinuity.</summary>
     public const long ClockJumpMs = 2000;
 
+    private const long StillOpen = long.MaxValue;
+
     private struct CarState
     {
-        public int Next;
-        public int Count;
+        /// <summary>The number of samples ever taken; sample n is at n % RingCapacity.</summary>
+        public long Next;
+        /// <summary>The first sample of the running part (this driver, this clock, this session).</summary>
+        public long Start;
         public long LastTime;
-        public int Slot;
         public double Tokens;
         public long RefilledAt;
     }
 
-    private struct Slot
+    /// <summary>A car in an incident: the samples Start to End (exclusive) of its ring, as far as they lie in the window.</summary>
+    private struct Part
     {
-        public bool Used;
-        public int Car;
         public ulong Guid;
-        public int Count;
-        public bool Ended;
+        public long Start;
+        public long End;
+        public int Car;
+        /// <summary>The least distance to an involved car at a collision (surrounding cars).</summary>
+        public float Distance;
         public bool Left;
+    }
+
+    private struct Contact
+    {
+        public StewardIncidentContact Report;
+        /// <summary>The report of the other client came (or this is it).</summary>
+        public bool Paired;
     }
 
     private sealed class Incident
@@ -138,10 +170,20 @@ internal sealed class StewardIncidentRecorder
         public int SessionIndex;
         public long First;
         public long Deadline;
-        public readonly int[] Slots = new int[MaxParticipants];
-        public int SlotCount;
-        public readonly StewardIncidentContact[] Contacts = new StewardIncidentContact[MaxContacts];
+        public readonly Part[] Involved = new Part[MaxInvolved];
+        public int InvolvedCount;
+        public readonly Part[] Nearby = new Part[MaxNearby];
+        public int NearbyCount;
+        public readonly Contact[] Contacts = new Contact[MaxContacts];
         public int ContactCount;
+
+        public void Clear()
+        {
+            Open = false;
+            InvolvedCount = 0;
+            NearbyCount = 0;
+            ContactCount = 0;
+        }
     }
 
     private readonly Lock _lock = new();
@@ -152,8 +194,6 @@ internal sealed class StewardIncidentRecorder
     private readonly ulong[] _guids;
     private CarState[] _cars = [];
     private StewardClipSample[] _ring = [];
-    private Slot[] _slots = [];
-    private StewardClipSample[] _slotSamples = [];
     private Incident[] _incidents = [];
     private volatile bool _enabled;
     private volatile int _open;
@@ -169,21 +209,19 @@ internal sealed class StewardIncidentRecorder
         _sink = sink;
         _guids = new ulong[_carCount];
         MinSpacingMs = SpacingShare * 1000.0 / Math.Clamp(sendRateHz, 1, MaxRateHz);
-        RingCapacity = (int)Math.Ceiling(HistoryMs / MinSpacingMs) + 1;
-        SlotCapacity = RingCapacity + (int)Math.Ceiling(MaxIncidentMs / MinSpacingMs) + 1;
+        RingCapacity = (int)Math.Ceiling(RingMs / MinSpacingMs) + 1;
     }
 
     /// <summary>The least time between two samples kept of a car (ms).</summary>
     public double MinSpacingMs { get; }
     /// <summary>Samples in the ring buffer of a car.</summary>
     public int RingCapacity { get; }
-    /// <summary>Samples in a participant slot.</summary>
-    public int SlotCapacity { get; }
-    /// <summary>The bytes the recorder holds once enabled (rings and slots).</summary>
-    public long FixedBytes => (long)(_carCount * RingCapacity + MaxSlots * SlotCapacity) * System.Runtime.CompilerServices.Unsafe.SizeOf<StewardClipSample>();
-    /// <summary>Whether the rings and slots are allocated (only once the recorder was enabled).</summary>
+    /// <summary>The bytes the recorder holds once enabled (rings and incidents).</summary>
+    public long FixedBytes => (long)_carCount * RingCapacity * Unsafe.SizeOf<StewardClipSample>()
+                              + MaxOpenIncidents * ((MaxInvolved + MaxNearby) * Unsafe.SizeOf<Part>() + MaxContacts * Unsafe.SizeOf<Contact>());
+    /// <summary>Whether the memory is allocated (only once the recorder was enabled).</summary>
     public bool Allocated => _incidents.Length > 0;
-    /// <summary>Collisions that went into no incident since the start (car limit, all incidents or slots in use).</summary>
+    /// <summary>Collisions that went into no incident since the start (car limit, all incidents in use).</summary>
     public long Refused { get; private set; }
     /// <summary>Open incidents.</summary>
     public int OpenIncidents => _open;
@@ -205,30 +243,24 @@ internal sealed class StewardIncidentRecorder
                 {
                     _cars = new CarState[_carCount];
                     _ring = new StewardClipSample[_carCount * RingCapacity];
-                    _slots = new Slot[MaxSlots];
-                    _slotSamples = new StewardClipSample[MaxSlots * SlotCapacity];
                     _incidents = new Incident[MaxOpenIncidents];
                     for (var i = 0; i < _incidents.Length; i++)
                         _incidents[i] = new Incident();
                     for (var i = 0; i < _cars.Length; i++)
-                        _cars[i] = new CarState { Slot = -1, Tokens = OpenBurst };
+                        _cars[i].Tokens = OpenBurst;
                 }
 
                 // either way nothing carries over: off drops what was open, on starts with empty histories
-                for (var i = 0; i < _incidents.Length; i++)
-                    Free(i);
-                for (var i = 0; i < _cars.Length; i++)
-                {
-                    _cars[i].Count = 0;
-                    _cars[i].Next = 0;
-                    _cars[i].Slot = -1;
-                }
+                foreach (var inc in _incidents)
+                    inc.Clear();
+                _open = 0;
+                DropHistories();
                 _enabled = value;
             }
         }
     }
 
-    /// <summary>A driver connected (guid) or left (0): the car's history is dropped, its part of an open incident ends there.</summary>
+    /// <summary>A driver connected (guid) or left (0): the car's history ends there, also for the open incidents it is in.</summary>
     public void ResetCar(int car, ulong guid)
     {
         if ((uint)car >= (uint)_carCount)
@@ -236,34 +268,22 @@ internal sealed class StewardIncidentRecorder
         lock (_lock)
         {
             _guids[car] = guid;
-            if (_cars.Length == 0)
-                return;
-            ref var c = ref _cars[car];
-            EndSlot(ref c, left: true);
             // the token bucket stays with the car: reconnecting must not refill the incidents a client may open
-            c = new CarState { Slot = -1, Tokens = c.Tokens, RefilledAt = c.RefilledAt };
+            if (_cars.Length > 0)
+                BeginPart(car);
         }
     }
 
     /// <summary>A new session: open incidents close now (with the session they started in), the histories are dropped.</summary>
     public void ResetSession()
     {
-        List<StewardIncidentClip>? closed = null;
+        List<StewardIncidentClip>? closed;
         lock (_lock)
         {
             if (!_enabled)
                 return;
-            var now = _clock();
-            for (var i = 0; i < _incidents.Length; i++)
-            {
-                if (_incidents[i].Open)
-                    (closed ??= []).Add(Close(i, Math.Min(now, _incidents[i].Deadline)));
-            }
-            for (var i = 0; i < _cars.Length; i++)
-            {
-                _cars[i].Count = 0;
-                _cars[i].Next = 0;
-            }
+            closed = CloseWhere(_clock(), all: true);
+            DropHistories();
         }
         Emit(closed);
     }
@@ -276,39 +296,21 @@ internal sealed class StewardIncidentRecorder
 
         lock (_lock)
         {
-            if (!_enabled)
-                return;
-            if (_guids[car] == 0)
+            if (!_enabled || _guids[car] == 0)
                 return;
             ref var c = ref _cars[car];
 
-            if (c.Count > 0)
+            if (c.Next > c.Start)
             {
                 var step = timeMs - c.LastTime;
                 if (step < -ClockJumpMs)
-                {
-                    // the car's clock jumped back: its history does not line up with what comes
-                    c.Count = 0;
-                    c.Next = 0;
-                    EndSlot(ref c, left: true);
-                }
+                    BeginPart(car); // the car's clock jumped back: its history does not line up with what comes
                 else if (step < MinSpacingMs)
                     return; // the same moment, older, or faster than the spacing kept
             }
 
-            var sample = new StewardClipSample { TimeMs = timeMs, Position = position, Velocity = velocity, Heading = heading, Spline = spline };
-            _ring[car * RingCapacity + c.Next] = sample;
-            c.Next = (c.Next + 1) % RingCapacity;
-            if (c.Count < RingCapacity)
-                c.Count++;
+            _ring[At(car, c.Next++)] = new StewardClipSample { TimeMs = timeMs, Position = position, Velocity = velocity, Heading = heading, Spline = spline };
             c.LastTime = timeMs;
-
-            if (c.Slot >= 0)
-            {
-                ref var s = ref _slots[c.Slot];
-                if (s.Count < SlotCapacity)
-                    _slotSamples[c.Slot * SlotCapacity + s.Count++] = sample;
-            }
         }
     }
 
@@ -321,15 +323,15 @@ internal sealed class StewardIncidentRecorder
         if (!_enabled || (uint)car >= (uint)_carCount || guid == 0)
             return false;
 
-        List<StewardIncidentClip>? closed = null;
+        List<StewardIncidentClip>? closed;
         bool taken;
         lock (_lock)
         {
             if (!_enabled)
                 return false;
             var now = _clock();
-            closed = Expire(now);
-            taken = Take(car, guid, otherCar, otherGuid, speedKmh, position, session, sessionIndex, now, ref closed);
+            closed = CloseWhere(now, all: false);
+            taken = Take(car, guid, otherCar, otherGuid, speedKmh, position, session, sessionIndex, now);
         }
         Emit(closed);
         return taken;
@@ -342,90 +344,95 @@ internal sealed class StewardIncidentRecorder
             return;
         List<StewardIncidentClip>? closed;
         lock (_lock)
-            closed = Expire(_clock());
+            closed = CloseWhere(_clock(), all: false);
         Emit(closed);
     }
 
-    private bool Take(int car, ulong guid, int? otherCar, ulong otherGuid, float speedKmh, Vector3 position, int session, int sessionIndex, long now,
-        ref List<StewardIncidentClip>? closed)
+    private bool Take(int car, ulong guid, int? otherCar, ulong otherGuid, float speedKmh, Vector3 position, int session, int sessionIndex, long now)
     {
         if (_guids[car] != guid)
             return false; // a report of a driver the recorder does not know (yet)
 
         var other = otherCar is { } o && (uint)o < (uint)_carCount && o != car && otherGuid != 0 && _guids[o] == otherGuid ? o : -1;
-        var a = IncidentOf(car);
-        var b = other >= 0 ? IncidentOf(other) : -1;
-
-        var paid = false;
-        if (TooOld(a, now) || TooOld(b, now))
+        var incident = other >= 0 ? TakeMirrored(car, other, now) : null;
+        var mirrored = incident != null;
+        if (incident == null)
         {
-            // too little time is left in an old incident: the collision goes into the young one of the other car or a new one
-            var young = (a >= 0 && !TooOld(a, now)) || (b >= 0 && !TooOld(b, now));
-            if (young || (paid = TakeToken(ref _cars[car], now)))
+            incident = JoinableOf(car, now);
+            var second = other >= 0 ? JoinableOf(other, now) : null;
+            if (incident != null && second != null && incident != second)
             {
-                CloseTooOld(a, b, now, ref closed);
-                a = IncidentOf(car);
-                b = other >= 0 ? IncidentOf(other) : -1;
+                var (older, newer) = incident.First <= second.First ? (incident, second) : (second, incident);
+                Merge(newer, older);
+                incident = older;
             }
+            incident ??= second;
         }
 
-        int target;
-        if (a < 0 && b < 0)
+        if (incident == null)
         {
-            target = Array.FindIndex(_incidents, i => !i.Open);
-            if (target < 0 || FreeSlot() < 0 || !(paid || TakeToken(ref _cars[car], now)))
+            incident = Array.Find(_incidents, i => !i.Open);
+            if (incident == null || !TakeToken(ref _cars[car], now))
             {
                 Refused++;
                 return false;
             }
 
-            var inc = _incidents[target];
-            inc.Open = true;
-            inc.Car = car;
-            inc.Guid = guid;
-            inc.Session = session;
-            inc.SessionIndex = sessionIndex;
-            inc.First = now;
-            inc.Deadline = now;
-            inc.SlotCount = 0;
-            inc.ContactCount = 0;
+            incident.Open = true;
+            incident.Car = car;
+            incident.Guid = guid;
+            incident.Session = session;
+            incident.SessionIndex = sessionIndex;
+            incident.First = now;
+            incident.Deadline = now;
             _open++;
         }
-        else if (a >= 0 && b >= 0 && a != b)
-        {
-            var (older, newer) = _incidents[a].First <= _incidents[b].First ? (a, b) : (b, a);
-            Merge(newer, older);
-            target = older;
-        }
-        else
-            target = a >= 0 ? a : b;
 
-        var incident = _incidents[target];
-        if (IncidentOf(car) != target)
-            Join(target, car);
-        if (other >= 0 && IncidentOf(other) != target)
-            Join(target, other);
+        Involve(incident, car);
+        if (other >= 0)
+            Involve(incident, other);
+        AddSurrounding(incident, position, now);
         if (incident.ContactCount < MaxContacts)
-            incident.Contacts[incident.ContactCount++] = new StewardIncidentContact(now, car, otherCar, speedKmh, position);
+        {
+            incident.Contacts[incident.ContactCount++] = new Contact
+            {
+                Report = new StewardIncidentContact(now, car, otherCar, speedKmh, position),
+                Paired = mirrored,
+            };
+        }
         incident.Deadline = Math.Min(Math.Max(incident.Deadline, now + PostMs), incident.First + MaxIncidentMs);
         return true;
     }
 
-    /// <summary>Whether the incident (-1: none) started too long ago to take another collision.</summary>
-    private bool TooOld(int incident, long now) => incident >= 0 && now - _incidents[incident].First > SplitAfterMs;
-
-    /// <summary>Closes those of the incidents a and b that are too old, the older one first; their clips end now.</summary>
-    private void CloseTooOld(int a, int b, long now, ref List<StewardIncidentClip>? closed)
+    /// <summary>
+    /// The incident with the report of the same contact by the other car, if this is the mirrored one. Each report has one
+    /// counterpart, so cars that keep touching do not stay in an incident beyond <see cref="JoinMs"/>.
+    /// </summary>
+    private Incident? TakeMirrored(int car, int other, long now)
     {
-        if (a >= 0 && b >= 0 && _incidents[b].First < _incidents[a].First)
-            (a, b) = (b, a);
-        if (TooOld(a, now))
-            (closed ??= []).Add(Close(a, now));
-        if (b != a && TooOld(b, now))
-            (closed ??= []).Add(Close(b, now));
+        Incident? found = null;
+        var at = -1;
+        foreach (var inc in _incidents)
+        {
+            if (!inc.Open)
+                continue;
+            for (var k = 0; k < inc.ContactCount; k++)
+            {
+                ref var contact = ref inc.Contacts[k];
+                if (contact.Paired || contact.Report.CarId != other || contact.Report.OtherCarId != car || now - contact.Report.TimeMs > MirrorMs)
+                    continue;
+                if (found == null || contact.Report.TimeMs < found.Contacts[at].Report.TimeMs)
+                    (found, at) = (inc, k);
+                break; // in time order: the first is the oldest
+            }
+        }
+
+        if (found != null)
+            found.Contacts[at].Paired = true;
+        return found;
     }
 
-    private bool TakeToken(ref CarState c, long now)
+    private static bool TakeToken(ref CarState c, long now)
     {
         c.Tokens = Math.Min(OpenBurst, c.Tokens + Math.Max(0, now - c.RefilledAt) / (double)OpenRefillMs);
         c.RefilledAt = now;
@@ -435,79 +442,143 @@ internal sealed class StewardIncidentRecorder
         return true;
     }
 
-    /// <summary>The open incident the car (its current driver) is recorded in, -1: none.</summary>
-    private int IncidentOf(int car)
+    /// <summary>The incident a collision of the car (its current driver) goes into: one it is involved in and that began at most <see cref="JoinMs"/> ago.</summary>
+    private Incident? JoinableOf(int car, long now)
     {
-        var slot = _cars[car].Slot;
-        if (slot < 0)
-            return -1;
-        for (var i = 0; i < _incidents.Length; i++)
+        foreach (var inc in _incidents)
         {
-            var inc = _incidents[i];
-            if (!inc.Open)
-                continue;
-            for (var k = 0; k < inc.SlotCount; k++)
-            {
-                if (inc.Slots[k] == slot)
-                    return i;
-            }
+            if (inc.Open && now - inc.First <= JoinMs && IsInvolved(inc, car))
+                return inc;
         }
-        return -1;
+        return null;
     }
 
-    private int FreeSlot()
+    /// <summary>Whether the car is recorded as an involved one with its current driver (and clock).</summary>
+    private static bool IsInvolved(Incident inc, int car)
     {
-        for (var i = 0; i < _slots.Length; i++)
+        for (var k = 0; k < inc.InvolvedCount; k++)
         {
-            if (!_slots[i].Used)
-                return i;
+            if (inc.Involved[k].Car == car && inc.Involved[k].End == StillOpen)
+                return true;
         }
-        return -1;
+        return false;
     }
 
-    /// <summary>Adds the car to the incident with its history since <see cref="HistoryMs"/> before the first collision (no room: it is not recorded).</summary>
-    private void Join(int incident, int car)
+    private Part RunningPart(int car, float distance) =>
+        new() { Car = car, Guid = _guids[car], Start = _cars[car].Start, End = StillOpen, Distance = distance };
+
+    /// <summary>Makes the car an involved one (with no room left it is recorded as a surrounding car).</summary>
+    private void Involve(Incident inc, int car)
     {
-        var inc = _incidents[incident];
-        var slot = FreeSlot();
-        if (inc.SlotCount >= MaxParticipants || slot < 0)
+        if (!IsInvolved(inc, car))
+            AddInvolved(inc, RunningPart(car, 0));
+    }
+
+    private static void AddInvolved(Incident inc, Part part)
+    {
+        for (var k = 0; k < inc.InvolvedCount; k++)
+        {
+            if (SamePart(inc.Involved[k], part))
+                return;
+        }
+        if (inc.InvolvedCount >= MaxInvolved)
+        {
+            part.Distance = 0;
+            AddNearby(inc, part);
             return;
-
-        ref var c = ref _cars[car];
-        ref var s = ref _slots[slot];
-        s = new Slot { Used = true, Car = car, Guid = _guids[car] };
-        var from = inc.First - HistoryMs;
-        var oldest = (c.Next - c.Count + RingCapacity) % RingCapacity;
-        for (var k = 0; k < c.Count; k++)
-        {
-            ref var sample = ref _ring[car * RingCapacity + (oldest + k) % RingCapacity];
-            if (sample.TimeMs >= from)
-                _slotSamples[slot * SlotCapacity + s.Count++] = sample;
         }
 
-        c.Slot = slot;
-        inc.Slots[inc.SlotCount++] = slot;
+        inc.Involved[inc.InvolvedCount++] = part;
+        // a driver is never both: what was recorded of him as a surrounding car moves over
+        for (var k = inc.NearbyCount - 1; k >= 0; k--)
+        {
+            var near = inc.Nearby[k];
+            if (near.Car != part.Car || near.Guid != part.Guid)
+                continue;
+            inc.Nearby[k] = inc.Nearby[--inc.NearbyCount];
+            if (!SamePart(near, part) && inc.InvolvedCount < MaxInvolved)
+                inc.Involved[inc.InvolvedCount++] = near;
+        }
     }
 
-    /// <summary>Moves the cars and collisions of incident from into incident into (the older one), which keeps its first collision.</summary>
-    private void Merge(int from, int into)
+    /// <summary>Adds a surrounding car unless its driver is involved; with no room left the farthest one goes.</summary>
+    private static void AddNearby(Incident inc, in Part part)
     {
-        var src = _incidents[from];
-        var dst = _incidents[into];
-        for (var k = 0; k < src.SlotCount; k++)
+        for (var k = 0; k < inc.InvolvedCount; k++)
         {
-            var slot = src.Slots[k];
-            if (dst.SlotCount < MaxParticipants)
-                dst.Slots[dst.SlotCount++] = slot;
-            else
-                FreeSlotOf(slot);
+            if (inc.Involved[k].Car == part.Car && inc.Involved[k].Guid == part.Guid)
+                return;
         }
+
+        var farthest = -1;
+        for (var k = 0; k < inc.NearbyCount; k++)
+        {
+            ref var near = ref inc.Nearby[k];
+            if (SamePart(near, part))
+            {
+                near.Distance = Math.Min(near.Distance, part.Distance);
+                return;
+            }
+            if (farthest < 0 || near.Distance > inc.Nearby[farthest].Distance)
+                farthest = k;
+        }
+
+        if (inc.NearbyCount < MaxNearby)
+            inc.Nearby[inc.NearbyCount++] = part;
+        else if (part.Distance < inc.Nearby[farthest].Distance)
+            inc.Nearby[farthest] = part;
+    }
+
+    private static bool SamePart(in Part a, in Part b) => a.Car == b.Car && a.Guid == b.Guid && a.Start == b.Start && a.End == b.End;
+
+    /// <summary>Adds the cars within <see cref="NearbyRadius"/> of an involved car now (by their latest samples; the place of the collision counts when no involved car has any).</summary>
+    private void AddSurrounding(Incident inc, Vector3 collision, long now)
+    {
+        Span<Vector2> centres = stackalloc Vector2[MaxInvolved];
+        var count = 0;
+        for (var k = 0; k < inc.InvolvedCount; k++)
+        {
+            if (inc.Involved[k].End == StillOpen && Position(inc.Involved[k].Car, now) is { } centre)
+                centres[count++] = centre;
+        }
+        if (count == 0 && Finite(collision))
+            centres[count++] = new Vector2(collision.X, collision.Z);
+
+        for (var car = 0; car < _carCount; car++)
+        {
+            if (_guids[car] == 0 || Position(car, now) is not { } at)
+                continue;
+            var nearest = float.PositiveInfinity;
+            for (var k = 0; k < count; k++)
+                nearest = Math.Min(nearest, Vector2.Distance(centres[k], at));
+            if (nearest <= NearbyRadius)
+                AddNearby(inc, RunningPart(car, nearest));
+        }
+    }
+
+    /// <summary>Where the car is (horizontally), null without a sample in the last <see cref="HistoryMs"/>.</summary>
+    private Vector2? Position(int car, long now)
+    {
+        ref var c = ref _cars[car];
+        if (c.Next == c.Start || c.LastTime < now - HistoryMs)
+            return null;
+        var position = _ring[At(car, c.Next - 1)].Position;
+        return new Vector2(position.X, position.Z);
+    }
+
+    /// <summary>Moves the cars and collisions of incident src into dst (the older one), which keeps its first collision.</summary>
+    private void Merge(Incident src, Incident dst)
+    {
+        for (var k = 0; k < src.InvolvedCount; k++)
+            AddInvolved(dst, src.Involved[k]);
+        for (var k = 0; k < src.NearbyCount; k++)
+            AddNearby(dst, src.Nearby[k]);
         for (var k = 0; k < src.ContactCount && dst.ContactCount < MaxContacts; k++)
         {
             // in time order, stable: the first collision of the older incident stays first
             var contact = src.Contacts[k];
             var at = dst.ContactCount++;
-            while (at > 0 && dst.Contacts[at - 1].TimeMs > contact.TimeMs)
+            while (at > 0 && dst.Contacts[at - 1].Report.TimeMs > contact.Report.TimeMs)
             {
                 dst.Contacts[at] = dst.Contacts[at - 1];
                 at--;
@@ -516,93 +587,149 @@ internal sealed class StewardIncidentRecorder
         }
         dst.Deadline = Math.Min(Math.Max(dst.Deadline, src.Deadline), dst.First + MaxIncidentMs);
 
-        src.SlotCount = 0;
-        src.ContactCount = 0;
-        src.Open = false;
+        src.Clear();
         _open--;
     }
 
-    private void FreeSlotOf(int slot)
+    /// <summary>The car's samples from now on are another part (other driver, other clock); the running one ends in the open incidents.</summary>
+    private void BeginPart(int car)
     {
-        ref var s = ref _slots[slot];
-        if (s.Used && !s.Ended && _cars[s.Car].Slot == slot)
-            _cars[s.Car].Slot = -1;
-        s = default;
+        ref var c = ref _cars[car];
+        if (_open > 0)
+        {
+            var now = _clock();
+            foreach (var inc in _incidents)
+            {
+                if (!inc.Open)
+                    continue;
+                // an incident that only waits for late updates is complete: the driver did not leave it early
+                EndPart(inc.Involved.AsSpan(0, inc.InvolvedCount), car, c.Next, now < inc.Deadline);
+                EndPart(inc.Nearby.AsSpan(0, inc.NearbyCount), car, c.Next, now < inc.Deadline);
+            }
+        }
+        c.Start = c.Next;
     }
 
-    /// <summary>The car's part of its open incident ends (its driver left, or its clock jumped).</summary>
-    private void EndSlot(ref CarState c, bool left)
+    private static void EndPart(Span<Part> parts, int car, long end, bool left)
     {
-        if (c.Slot < 0)
-            return;
-        _slots[c.Slot].Ended = true;
-        _slots[c.Slot].Left = left;
-        c.Slot = -1;
+        foreach (ref var part in parts)
+        {
+            if (part.Car != car || part.End != StillOpen)
+                continue;
+            part.End = end;
+            part.Left = left;
+        }
     }
 
-    private List<StewardIncidentClip>? Expire(long now)
+    private void DropHistories()
+    {
+        for (var i = 0; i < _cars.Length; i++)
+            _cars[i].Start = _cars[i].Next;
+    }
+
+    /// <summary>Closes the incidents that are over (all: every open one, ending now at the latest), the oldest first.</summary>
+    private List<StewardIncidentClip>? CloseWhere(long now, bool all)
     {
         List<StewardIncidentClip>? closed = null;
         if (_open == 0)
             return null;
-        for (var i = 0; i < _incidents.Length; i++)
+        foreach (var inc in _incidents)
         {
-            if (_incidents[i].Open && _incidents[i].Deadline <= now)
-                (closed ??= []).Add(Close(i, _incidents[i].Deadline));
+            if (inc.Open && (all || inc.Deadline + LateMs <= now))
+                (closed ??= []).Add(Close(inc, Math.Min(now, inc.Deadline)));
         }
+        closed?.Sort((a, b) => a.TimeMs.CompareTo(b.TimeMs));
         return closed;
     }
 
     /// <summary>Builds the clip of the incident, ending at end, and frees it.</summary>
-    private StewardIncidentClip Close(int incident, long end)
+    private StewardIncidentClip Close(Incident inc, long end)
     {
-        var inc = _incidents[incident];
         var from = inc.First - HistoryMs;
-        var cars = new StewardIncidentTrack[inc.SlotCount];
-        for (var k = 0; k < inc.SlotCount; k++)
-        {
-            var slot = inc.Slots[k];
-            ref var s = ref _slots[slot];
-            var span = new ReadOnlySpan<StewardClipSample>(_slotSamples, slot * SlotCapacity, s.Count);
-            var first = 0;
-            while (first < span.Length && span[first].TimeMs < from)
-                first++;
-            var last = span.Length;
-            while (last > first && span[last - 1].TimeMs > end)
-                last--;
-            cars[k] = new StewardIncidentTrack(s.Car, s.Guid, s.Left, Thin(span[first..last], MaxSamplesPerCar));
-        }
+        var involved = inc.Involved.AsSpan(0, inc.InvolvedCount);
+        var nearby = inc.Nearby.AsSpan(0, inc.NearbyCount);
+        nearby.Sort((a, b) => a.Distance.CompareTo(b.Distance));
 
-        var clip = new StewardIncidentClip(inc.Car, inc.Guid, inc.Session, inc.SessionIndex, inc.First, from, end,
-            inc.Contacts.AsSpan(0, inc.ContactCount).ToArray(), cars);
-        Free(incident);
+        var involvedSamples = 0;
+        foreach (ref var part in involved)
+            involvedSamples += Math.Min(Window(part, from, end).Count, MaxSamplesPerCar);
+        var (perInvolved, perNearby) = SampleShares(involved.Length, involvedSamples, nearby.Length);
+
+        var cars = new StewardIncidentTrack[involved.Length];
+        for (var k = 0; k < cars.Length; k++)
+            cars[k] = Track(involved[k], from, end, 0, perInvolved);
+        var around = new StewardIncidentTrack[nearby.Length];
+        for (var k = 0; k < around.Length; k++)
+            around[k] = Track(nearby[k], from, end, NearbySpacingMs, perNearby);
+
+        var contacts = new StewardIncidentContact[inc.ContactCount];
+        for (var k = 0; k < contacts.Length; k++)
+            contacts[k] = inc.Contacts[k].Report;
+
+        var clip = new StewardIncidentClip(inc.Car, inc.Guid, inc.Session, inc.SessionIndex, inc.First, from, end, contacts, cars, around);
+        inc.Clear();
+        _open--;
         return clip;
     }
 
-    private void Free(int incident)
+    /// <summary>
+    /// The most samples per involved and per surrounding car, so that a clip has at most <see cref="MaxSamplesPerClip"/>:
+    /// first the surrounding cars are thinned down to <see cref="MinNearbySamples"/>, then the involved ones.
+    /// </summary>
+    internal static (int Involved, int Nearby) SampleShares(int involved, int involvedSamples, int nearby)
     {
-        var inc = _incidents[incident];
-        for (var k = 0; k < inc.SlotCount; k++)
-            FreeSlotOf(inc.Slots[k]);
-        inc.SlotCount = 0;
-        inc.ContactCount = 0;
-        if (inc.Open)
-        {
-            inc.Open = false;
-            _open--;
-        }
+        const int full = (int)((HistoryMs + MaxIncidentMs) / NearbySpacingMs) + 1;
+        var perNearby = nearby == 0 ? full : Math.Clamp((MaxSamplesPerClip - involvedSamples) / nearby, MinNearbySamples, full);
+        var rest = MaxSamplesPerClip - nearby * perNearby;
+        return (involvedSamples <= rest ? MaxSamplesPerCar : rest / involved, perNearby);
     }
 
-    /// <summary>At most max samples, picked evenly (the first and the last always).</summary>
-    internal static StewardClipSample[] Thin(ReadOnlySpan<StewardClipSample> samples, int max)
+    private StewardIncidentTrack Track(in Part part, long from, long end, long spacingMs, int max)
     {
-        if (samples.Length <= max)
-            return samples.ToArray();
-        var thinned = new StewardClipSample[max];
-        for (var k = 0; k < max; k++)
-            thinned[k] = samples[(int)Math.Round(k * (samples.Length - 1) / (double)(max - 1))];
-        return thinned;
+        var (first, count) = Window(part, from, end);
+        if (spacingMs > 0 && count > 1)
+        {
+            var span = _ring[At(part.Car, first + count - 1)].TimeMs - _ring[At(part.Car, first)].TimeMs;
+            max = (int)Math.Min(max, span / spacingMs + 1);
+        }
+
+        // evenly, the first and the last always
+        var samples = new StewardClipSample[Math.Min(count, Math.Max(max, 2))];
+        for (var k = 0; k < samples.Length; k++)
+            samples[k] = _ring[At(part.Car, first + Thinned(k, count, samples.Length))];
+        return new StewardIncidentTrack(part.Car, part.Guid, part.Left, samples);
     }
+
+    /// <summary>Which of count samples is number k of kept, picked evenly with the first and the last.</summary>
+    internal static int Thinned(int k, int count, int kept) =>
+        kept >= count ? k : (int)Math.Round(k * (count - 1) / (double)(kept - 1));
+
+    /// <summary>The samples of the part that are still in the ring and lie within from and end (the times of a part ascend).</summary>
+    private (long First, int Count) Window(in Part part, long from, long end)
+    {
+        var next = _cars[part.Car].Next;
+        var hi = Math.Min(part.End, next);
+        var lo = Math.Min(Math.Max(part.Start, next - RingCapacity), hi);
+        var first = FirstAfter(part.Car, lo, hi, from - 1);
+        return (first, (int)(FirstAfter(part.Car, first, hi, end) - first));
+    }
+
+    /// <summary>The first sample from lo to hi (exclusive) later than timeMs, hi if there is none.</summary>
+    private long FirstAfter(int car, long lo, long hi, long timeMs)
+    {
+        while (lo < hi)
+        {
+            var mid = lo + (hi - lo) / 2;
+            if (_ring[At(car, mid)].TimeMs > timeMs)
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return lo;
+    }
+
+    /// <summary>Where sample number n of the car is in the ring buffers.</summary>
+    private int At(int car, long n) => car * RingCapacity + (int)(n % RingCapacity);
 
     private void Emit(List<StewardIncidentClip>? closed)
     {
@@ -615,7 +742,7 @@ internal sealed class StewardIncidentRecorder
     private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }
 
-/// <summary>An involved car of the server event incident: the driver at the time of the collision and its movement.</summary>
+/// <summary>A car of the server event incident: the driver at the time of the collision and its movement.</summary>
 internal sealed record StewardIncidentCar(int CarId, string Guid, StewardClipSamples Samples)
 {
     /// <summary>True: the driver left (or the car changed hands, or its clock jumped) before the clip ended; its samples end there.</summary>

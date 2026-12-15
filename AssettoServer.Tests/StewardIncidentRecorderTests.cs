@@ -16,6 +16,8 @@ public class StewardIncidentRecorderTests
     private sealed class Rig
     {
         public long Now;
+        /// <summary>The x of each car.</summary>
+        public float[] Lanes;
         public readonly List<StewardIncidentClip> Clips = [];
         public readonly StewardIncidentRecorder Recorder;
 
@@ -23,6 +25,7 @@ public class StewardIncidentRecorderTests
         {
             Recorder = new StewardIncidentRecorder(cars, rateHz, () => Now, new Sink(Clips));
             Recorder.Enabled = enabled;
+            Lanes = Enumerable.Range(0, cars).Select(i => i * 10f).ToArray();
             for (var i = 0; i < cars; i++)
                 Recorder.ResetCar(i, Guid(i));
         }
@@ -39,7 +42,7 @@ public class StewardIncidentRecorderTests
             }
         }
 
-        public void Update(int car, long t) => Recorder.Update(car, At(car, t), new Vector3(0, 0, 50), 0.5f, 0.25f, t);
+        public void Update(int car, long t) => Recorder.Update(car, new Vector3(Lanes[car], 0, t * 0.05f), new Vector3(0, 0, 50), 0.5f, 0.25f, t);
 
         public bool Collide(int car, int? other, float speedKmh = 42) =>
             Recorder.Collision(car, Guid(car), other, other is { } o ? Guid(o) : 0, speedKmh, At(car, Now), 2, 1);
@@ -59,15 +62,13 @@ public class StewardIncidentRecorderTests
 
         var at30 = new StewardIncidentRecorder(24, 30, () => 0, new Sink([]));
         Assert.That(at30.MinSpacingMs, Is.EqualTo(25));
-        Assert.That(at30.RingCapacity, Is.EqualTo(201));
-        Assert.That(at30.SlotCapacity, Is.EqualTo(602));
-        Assert.That(at30.FixedBytes, Is.EqualTo((24 * 201 + 48 * 602) * 40));
+        Assert.That(at30.RingCapacity, Is.EqualTo(641));
+        Assert.That(at30.FixedBytes, Is.EqualTo(24 * 641 * 40 + 64 * (56 * 40 + 64 * 48)));
 
         // the rate is bounded: a server configured faster records like 60 Hz
         var at255 = new StewardIncidentRecorder(255, 255, () => 0, new Sink([]));
-        Assert.That(at255.RingCapacity, Is.EqualTo(401));
-        Assert.That(at255.SlotCapacity, Is.EqualTo(1202));
-        Assert.That(at255.FixedBytes, Is.LessThan(6_500_000), "worst case: 255 cars at the highest rate");
+        Assert.That(at255.RingCapacity, Is.EqualTo(1281));
+        Assert.That(at255.FixedBytes, Is.LessThan(13_500_000), "worst case: 255 cars at the highest rate");
 
         Assert.That(at30.Allocated, Is.False, "nothing is allocated before incidents are wanted");
         at30.Enabled = true;
@@ -141,57 +142,55 @@ public class StewardIncidentRecorderTests
     }
 
     [Test]
-    public void ALateCollisionClosesTheIncidentAndOpensANewOneWithTheHistory()
+    public void ParallelIncidentsOfTheSameCarsBothHaveTheirFullAftermath()
     {
         var rig = new Rig();
         rig.Run(0, 10_000, [0, 1]);
         rig.Collide(0, 1);
         rig.Run(10_040, 15_040, [0, 1]);
-        Assert.That(rig.Collide(0, 1), Is.True);
-
-        Assert.That(rig.Clips, Has.Count.EqualTo(1), "the old clip is sent at once");
-        Assert.That(rig.Clips[0].ToMs, Is.EqualTo(15_040));
-        Assert.That(rig.Clips[0].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000 }));
-        Assert.That(rig.Clips[0].Cars.Select(c => Times(c).Last()), Is.All.EqualTo(15_040));
-        Assert.That(rig.Clips[0].Cars.Select(c => c.Left), Is.All.False);
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(1));
-
-        // the report of the other client a moment later belongs to the new incident
+        rig.Collide(0, 1);
+        Assert.That(rig.Clips, Is.Empty, "the old incident runs on");
+        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(2));
         rig.Run(15_080, 15_120, [0, 1]);
-        rig.Collide(1, 0);
+        rig.Collide(1, 0); // the other client's report: the new incident
         rig.Run(15_160, 30_000, [0, 1]);
 
-        Assert.That(rig.Clips, Has.Count.EqualTo(2));
-        var clip = rig.Clips[1];
-        Assert.That((clip.CarId, clip.TimeMs, clip.FromMs, clip.ToMs), Is.EqualTo((0, 15_040L, 10_040L, 23_120L)));
-        Assert.That(clip.Contacts.Select(c => (c.CarId, c.OtherCarId)), Is.EqualTo(new (int, int?)[] { (0, 1), (1, 0) }));
-        Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
-        foreach (var car in clip.Cars)
+        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.FromMs, c.ToMs)),
+            Is.EqualTo(new[] { (10_000L, 5_000L, 18_000L), (15_040L, 10_040L, 23_120L) }));
+        Assert.That(rig.Clips[0].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000 }), "a contact is in one clip only");
+        Assert.That(rig.Clips[1].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 15_040, 15_120 }));
+        foreach (var clip in rig.Clips)
         {
-            Assert.That(Times(car).First(), Is.EqualTo(10_040));
-            Assert.That(Times(car).Last(), Is.EqualTo(23_120));
-            Assert.That(Times(car), Has.Length.EqualTo((23_120 - 10_040) / 40 + 1), "no gap and nothing twice");
+            Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
+            foreach (var car in clip.Cars)
+                AssertComplete(car, clip.FromMs, clip.ToMs);
         }
     }
 
     [Test]
-    public void TheTwoReportsOfAContactOnEitherSideOfTheLimitAreInBothClips()
+    public void ALateCollisionWithTheWallDoesNotShortenTheClipOfTheOthers()
     {
         var rig = new Rig();
-        rig.Run(0, 10_000, [0, 1]);
+        int[] all = [0, 1, 2];
+        rig.Run(0, 10_000, all);
         rig.Collide(0, 1);
-        rig.Run(10_040, 15_000, [0, 1]);
-        rig.Collide(0, 1);
-        rig.Run(15_040, 15_080, [0, 1]);
-        rig.Collide(1, 0);
-        rig.Run(15_120, 30_000, [0, 1]);
+        rig.Run(10_040, 14_000, all);
+        rig.Collide(1, 2);
+        rig.Run(14_040, 15_520, all);
+        rig.Collide(0, null);
+        rig.Run(15_560, 30_000, all);
 
-        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 15_080L), (15_080L, 23_080L) }));
-        Assert.That(rig.Clips[0].Contacts.Last().TimeMs, Is.EqualTo(15_000));
+        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 20_000L), (15_520L, 23_520L) }));
+        Assert.That(rig.Clips[0].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000, 14_000 }));
+        Assert.That(rig.Clips[0].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1, 2 }));
+        foreach (var car in rig.Clips[0].Cars)
+            AssertComplete(car, 5_000, 20_000);
+        Assert.That(rig.Clips[1].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0 }));
+        AssertComplete(rig.Clips[1].Cars[0], 10_520, 23_520);
     }
 
     [Test]
-    public void ALateCollisionWithACarOfAYoungIncidentGoesIntoThatOne([Values] bool oldCarReports)
+    public void AContactOfAnOldAndAYoungIncidentGoesIntoTheYoungOneAndTheOldRunsOn([Values] bool oldCarReports)
     {
         var rig = new Rig();
         int[] all = [0, 1, 2, 3];
@@ -201,155 +200,294 @@ public class StewardIncidentRecorderTests
         rig.Collide(2, 3);
         rig.Run(14_040, 16_000, all);
         rig.Collide(oldCarReports ? 0 : 2, oldCarReports ? 2 : 0);
-
-        Assert.That(rig.Clips.Single().ToMs, Is.EqualTo(16_000), "the old one closed");
-        Assert.That(rig.Clips[0].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(1));
         rig.Run(16_040, 30_000, all);
+
+        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 18_000L), (14_000L, 24_000L) }));
+        Assert.That(rig.Clips[0].Contacts, Has.Length.EqualTo(1));
+        Assert.That(rig.Clips[0].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
+        Assert.That(rig.Clips[1].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 14_000, 16_000 }));
+        Assert.That(rig.Clips[1].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 2, 3, 0 }));
+        foreach (var car in rig.Clips[1].Cars)
+            AssertComplete(car, 9_000, 24_000);
+    }
+
+    [Test]
+    public void TheMirroredReportFollowsTheFirstOneAcrossTheLimit()
+    {
+        var rig = new Rig();
+        rig.Run(0, 10_000, [0, 1]);
+        rig.Collide(0, 1);
+        rig.Run(10_040, 10_080, [0, 1]);
+        rig.Collide(1, 0);
+        rig.Run(10_120, 15_000, [0, 1]);
+        rig.Collide(0, 1);
+        rig.Run(15_040, 15_080, [0, 1]);
+        rig.Collide(1, 0); // 5.08 s after the first contact, but the same one as at 15 s
+        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(1));
+
+        // the next contact, though within the time of a mirrored report: each report has one counterpart
+        rig.Run(15_120, 15_280, [0, 1]);
+        rig.Collide(0, 1);
+        rig.Run(15_320, 15_360, [0, 1]);
+        rig.Collide(1, 0);
+        rig.Run(15_400, 30_000, [0, 1]);
 
         Assert.That(rig.Clips, Has.Count.EqualTo(2));
-        var clip = rig.Clips[1];
-        Assert.That((clip.TimeMs, clip.ToMs), Is.EqualTo((14_000L, 24_000L)));
-        Assert.That(clip.Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 14_000, 16_000 }));
-        Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(new[] { 2, 3, 0 }));
-        Assert.That(Times(clip.Cars[2]).First(), Is.EqualTo(9_000), "its history in the window of the young one");
-        Assert.That(Times(clip.Cars[2]).Last(), Is.EqualTo(24_000));
+        Assert.That(rig.Clips[0].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000, 10_080, 15_000, 15_080 }));
+        Assert.That(rig.Clips[1].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 15_280, 15_360 }));
     }
 
     [Test]
-    public void ALateCollisionOfTwoOldIncidentsClosesBothTheOlderFirst()
+    public void AReportLongAfterTheOtherIsAnotherContact()
     {
         var rig = new Rig();
-        int[] all = [0, 1, 2, 3];
-        rig.Run(0, 10_000, all);
+        rig.Run(0, 10_000, [0, 1]);
         rig.Collide(0, 1);
-        rig.Run(10_040, 11_000, all);
-        rig.Collide(2, 3);
-        rig.Run(11_040, 17_000, all);
-        rig.Collide(2, 0);
-
-        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 17_000L), (11_000L, 17_000L) }));
-        rig.Run(17_040, 30_000, all);
-        Assert.That(rig.Clips, Has.Count.EqualTo(3));
-        Assert.That((rig.Clips[2].TimeMs, rig.Clips[2].ToMs), Is.EqualTo((17_000L, 25_000L)));
-        Assert.That(rig.Clips[2].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 2, 0 }));
+        rig.Run(10_040, 14_800, [0, 1]);
+        rig.Collide(0, 1);
+        rig.Run(14_840, 15_320, [0, 1]);
+        rig.Collide(1, 0);
+        rig.Run(15_360, 30_000, [0, 1]);
+        Assert.That(rig.Clips.Select(c => c.TimeMs), Is.EqualTo(new[] { 10_000L, 15_320L }));
     }
 
     [Test]
-    public void ALateCollisionOfAnotherPairLeavesTheOldIncidentOpen()
-    {
-        var rig = new Rig();
-        int[] all = [0, 1, 2, 3];
-        rig.Run(0, 10_000, all);
-        rig.Collide(0, 1);
-        rig.Run(10_040, 16_000, all);
-        rig.Collide(2, 3);
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(2));
-        rig.Run(16_040, 30_000, all);
-        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 18_000L), (16_000L, 24_000L) }));
-    }
-
-    [Test]
-    public void AChainOfContactsIsSplitAndStaysWholeWithoutTokens()
+    public void AChainOfContactsNeverRunsOutOfTokens()
     {
         var rig = new Rig();
         rig.Run(0, 10_000, [0]);
-        var refused = new List<long>();
-        for (var t = 10_000L; t <= 41_360; t += 1_120)
+        for (var n = 0; n <= 120; n++)
         {
-            if (t > 10_000)
-                rig.Run(t - 1_080, t, [0]);
-            if (!rig.Collide(0, null))
-                refused.Add(t);
+            var t = 10_000L + n * 480;
+            if (n > 0)
+                rig.Run(t - 440, t, [0]);
+            Assert.That(rig.Collide(0, null), Is.True, $"collision at {t}");
         }
-        rig.Run(41_400, 60_000, [0]);
+        rig.Run(67_640, 90_000, [0]);
 
-        // the burst of three opens the first incidents; the third stays open until the next token (one per 20 s) is
-        // there, the fourth until its cap, as no further token comes in time
-        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)),
-            Is.EqualTo(new[] { (10_000L, 15_600L), (15_600L, 21_200L), (21_200L, 30_160L), (30_160L, 40_160L) }));
-        Assert.That(refused, Is.EqualTo(new long[] { 40_240, 41_360 }), "no incident open and no token");
-        Assert.That(rig.Clips.SelectMany(c => c.Contacts).Select(c => c.TimeMs),
-            Is.EqualTo(Enumerable.Range(0, 27).Select(n => 10_000L + n * 1_120)), "every other collision is in exactly one clip");
+        Assert.That(rig.Recorder.Refused, Is.EqualTo(0));
+        Assert.That(rig.Clips.SelectMany(c => c.Contacts).Select(c => c.TimeMs), Is.EqualTo(Enumerable.Range(0, 121).Select(n => 10_000L + n * 480)),
+            "every collision is in exactly one clip");
+        foreach (var clip in rig.Clips)
+        {
+            Assert.That(clip.ToMs - clip.Contacts[^1].TimeMs, Is.InRange(5_000, 8_000), "aftermath of the last contact");
+            AssertComplete(clip.Cars.Single(), clip.FromMs, clip.ToMs);
+        }
     }
 
     [Test]
-    public void WithoutATokenALateCollisionStaysInTheOldIncident()
+    public void ADriverSwapEndsTheCarsPartInEveryOpenIncidentAndMixesNothing()
+    {
+        var rig = new Rig();
+        rig.Run(0, 10_000, [0, 1, 2]);
+        rig.Collide(0, 1);
+        rig.Run(10_040, 15_520, [0, 1, 2]);
+        rig.Collide(1, null);
+        rig.Run(15_560, 16_000, [0, 1, 2]);
+        const ulong newDriver = 76561198999999999;
+        rig.Recorder.ResetCar(1, 0);
+        rig.Recorder.ResetCar(1, newDriver);
+        rig.Run(16_040, 30_000, [0, 1, 2]);
+
+        Assert.That(rig.Clips.Select(c => (c.TimeMs, c.ToMs)), Is.EqualTo(new[] { (10_000L, 18_000L), (15_520L, 23_520L) }));
+        foreach (var clip in rig.Clips)
+        {
+            Assert.That(clip.Cars.Concat(clip.Nearby).Select(c => c.Guid), Does.Not.Contain(newDriver));
+            var car1 = clip.Cars.Single(c => c.CarId == 1);
+            Assert.That((car1.Guid, car1.Left), Is.EqualTo((Guid(1), true)));
+            AssertComplete(car1, clip.FromMs, 16_000);
+        }
+        AssertComplete(rig.Clips[0].Cars[0], 5_000, 18_000);
+    }
+
+    [Test]
+    public void ADriverWhoLeavesAfterTheEndOfTheClipDidNotLeaveEarly()
+    {
+        var rig = new Rig();
+        rig.Run(0, 10_000, [0]);
+        rig.Collide(0, null);
+        rig.Run(10_040, 18_200, [0]);
+        Assert.That(rig.Clips, Is.Empty, "it waits for late updates");
+        rig.Recorder.ResetCar(0, 0);
+        rig.Run(18_240, 19_000, []);
+        Assert.That(rig.Clips.Single().Cars[0].Left, Is.False);
+        AssertComplete(rig.Clips[0].Cars[0], 5_000, 18_000);
+    }
+
+    [Test]
+    public void UpdatesThatArriveLateAreInTheClip()
+    {
+        var rig = new Rig();
+        rig.Run(0, 10_000, [0]);
+        rig.Collide(0, null);
+        for (var t = 10_040L; t <= 20_000; t += 40)
+        {
+            rig.Now = t;
+            if (t >= 10_440)
+                rig.Update(0, t - 400); // 400 ms on the way
+            rig.Recorder.Poll();
+        }
+        AssertComplete(rig.Clips.Single().Cars[0], 5_000, 18_000);
+    }
+
+    [Test]
+    public void SurroundingCarsWithinTheRadiusAreRecordedNearestFirst()
+    {
+        var rig = new Rig { Lanes = [0, 5, 305, 306, -150, -299, 50, 100] };
+        int[] all = [0, 1, 2, 3, 4, 5, 6, 7];
+        rig.Recorder.ResetCar(7, 0); // nobody drives it
+        rig.Run(0, 10_000, all);
+        rig.Collide(0, 1);
+        rig.Run(10_040, 19_000, all);
+
+        var clip = rig.Clips.Single();
+        Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
+        // car 2 is 300 m from car 1, car 3 301 m; the distance is the one to the nearer involved car
+        Assert.That(clip.Nearby.Select(c => c.CarId), Is.EqualTo(new[] { 6, 4, 5, 2 }));
+        foreach (var car in clip.Nearby)
+        {
+            Assert.That(car.Guid, Is.EqualTo(Guid(car.CarId)));
+            Assert.That(Times(car).First(), Is.EqualTo(5_000), "history included");
+            Assert.That(Times(car).Last(), Is.EqualTo(18_000));
+            Assert.That(car.Samples, Has.Length.EqualTo(131), "10 Hz");
+            Assert.That(Gaps(car), Is.All.InRange(80, 120));
+        }
+    }
+
+    [Test]
+    public void EveryContactAddsTheCarsAroundItForTheWholeWindow()
+    {
+        var rig = new Rig { Lanes = [0, 5, 1000] };
+        rig.Run(0, 10_000, [0, 1, 2]);
+        rig.Collide(0, 1);
+        rig.Lanes[2] = 100; // it comes along
+        rig.Run(10_040, 12_000, [0, 1, 2]);
+        rig.Collide(1, 0);
+        rig.Lanes[2] = 1000;
+        rig.Run(12_040, 21_000, [0, 1, 2]);
+
+        var near = rig.Clips.Single().Nearby.Single();
+        Assert.That(near.CarId, Is.EqualTo(2));
+        Assert.That((Times(near).First(), Times(near).Last()), Is.EqualTo((5_000L, 20_000L)));
+    }
+
+    [Test]
+    public void ASurroundingCarThatCollidesWithAnInvolvedOneBecomesInvolved()
     {
         var rig = new Rig();
         int[] all = [0, 1, 2, 3];
-        SpendTokens(rig, 0);
-        rig.Run(1_040, 10_000, all);
-        rig.Clips.Clear();
-        rig.Collide(1, 0);
-        rig.Run(10_040, 10_960, all);
-        rig.Collide(2, 3);
-        rig.Run(11_000, 17_000, all);
-
-        // car 0 has no token: the two old incidents merge as a collision within 5 s would
-        Assert.That(rig.Collide(0, 2), Is.True);
-        Assert.That(rig.Clips, Is.Empty);
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(1));
-        Assert.That(rig.Recorder.Refused, Is.EqualTo(0), "the collision is not lost");
-
-        // the other client has one: its report of the same contact splits
-        rig.Run(17_040, 17_080, all);
-        rig.Collide(2, 0);
-        Assert.That(rig.Clips.Single().ToMs, Is.EqualTo(17_080));
-        Assert.That(rig.Clips[0].Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000, 10_960, 17_000 }));
-        rig.Run(17_120, 30_000, all);
-        Assert.That(rig.Clips, Has.Count.EqualTo(2));
-        Assert.That((rig.Clips[1].TimeMs, rig.Clips[1].ToMs), Is.EqualTo((17_080L, 25_080L)));
-    }
-
-    [Test]
-    public void WithoutATokenALateCollisionIsRecordedUpToTheCap()
-    {
-        var rig = new Rig();
-        SpendTokens(rig, 0);
-        rig.Run(1_040, 10_000, [0, 1]);
-        rig.Clips.Clear();
-        rig.Collide(1, 0);
-        rig.Run(10_040, 16_000, [0, 1]);
-        Assert.That(rig.Collide(0, 1), Is.True);
-        rig.Run(16_040, 30_000, [0, 1]);
+        rig.Run(0, 10_000, all);
+        rig.Collide(0, 1);
+        rig.Run(10_040, 12_000, all);
+        rig.Collide(2, 1);
+        rig.Run(12_040, 21_000, all);
 
         var clip = rig.Clips.Single();
-        Assert.That(clip.Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000, 16_000 }));
-        Assert.That(clip.ToMs, Is.EqualTo(20_000));
+        Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1, 2 }));
+        Assert.That(clip.Nearby.Select(c => c.CarId), Is.EqualTo(new[] { 3 }));
+        AssertComplete(clip.Cars[2], 5_000, 20_000);
     }
 
     [Test]
-    public void ALateCollisionSplitsAlsoWhenEverythingIsInUse()
+    public void ASurroundingCarThatCollidesElsewhereHasItsOwnIncident()
     {
-        var rig = new Rig(cars: 60);
-        var all = Enumerable.Range(0, 60).ToArray();
+        var rig = new Rig();
+        int[] all = [0, 1, 2];
         rig.Run(0, 10_000, all);
-        for (var i = 0; i < 6; i++)
-            for (var k = 1; k < 8; k++)
-                rig.Collide(i * 8, i * 8 + k);
-        rig.Run(10_040, 16_000, all);
-        Assert.That(rig.Collide(50, 51), Is.False, "no slot left");
+        rig.Collide(0, 1);
+        rig.Run(10_040, 11_000, all);
+        rig.Collide(2, null);
+        rig.Run(11_040, 21_000, all);
 
-        // closing the old incident makes the room for the new one
-        Assert.That(rig.Collide(0, 1), Is.True);
-        Assert.That(rig.Clips, Has.Count.EqualTo(1));
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(6));
-        rig.Run(16_040, 30_000, all);
-        Assert.That(rig.Clips.Last().Cars.Select(c => c.CarId), Is.EqualTo(new[] { 0, 1 }));
-        Assert.That((rig.Clips.Last().TimeMs, rig.Clips.Last().ToMs), Is.EqualTo((16_000L, 24_000L)));
+        Assert.That(rig.Clips.Select(c => c.TimeMs), Is.EqualTo(new[] { 10_000L, 11_000L }));
+        Assert.That(rig.Clips[0].Nearby.Select(c => c.CarId), Is.EqualTo(new[] { 2 }));
+        Assert.That(rig.Clips[0].Contacts, Has.Length.EqualTo(1));
+        Assert.That(rig.Clips[1].Cars.Select(c => c.CarId), Is.EqualTo(new[] { 2 }));
+        Assert.That(rig.Clips[1].Nearby.Select(c => c.CarId), Is.EqualTo(new[] { 1, 0 }));
     }
 
-    /// <summary>Uses up the incidents car may open within the first second (it reconnects, so each collision is a new incident).</summary>
-    private static void SpendTokens(Rig rig, int car)
+    [Test]
+    public void ASurroundingDriverWhoLeavesKeepsHisSamplesAndIsNeverInBothFields()
     {
-        rig.Run(0, 1_000, [car]);
-        for (var n = 0; n < StewardIncidentRecorder.OpenBurst; n++)
+        var rig = new Rig();
+        rig.Run(0, 10_000, [0, 1, 2]);
+        rig.Collide(0, 1);
+        rig.Run(10_040, 11_000, [0, 1, 2]);
+        rig.Recorder.ResetCar(2, 0);
+        rig.Recorder.ResetCar(2, Guid(2)); // the same driver comes back
+        rig.Run(11_040, 12_000, [0, 1, 2]);
+        rig.Collide(0, 1);
+        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(1));
+        rig.Run(12_040, 13_000, [0, 1, 2]);
+        rig.Collide(2, 0);
+        rig.Run(13_040, 23_000, [0, 1, 2]);
+
+        var clip = rig.Clips.Single();
+        Assert.That(clip.Nearby, Is.Empty);
+        var parts = clip.Cars.Where(c => c.CarId == 2).OrderBy(c => c.Samples[0].TimeMs).ToArray();
+        Assert.That(parts.Select(p => p.Left), Is.EqualTo(new[] { true, false }));
+        AssertComplete(parts[0], 5_000, 11_000);
+        AssertComplete(parts[1], 11_040, 20_000);
+    }
+
+    [Test]
+    public void TheNearestFortySurroundingCarsAreKept()
+    {
+        var rig = new Rig(cars: 60) { Lanes = Enumerable.Range(0, 60).Select(i => i * 4f).ToArray() };
+        var all = Enumerable.Range(0, 60).ToArray();
+        rig.Run(0, 10_000, all);
+        rig.Collide(59, 58);
+        rig.Run(10_040, 19_000, all);
+        Assert.That(rig.Clips.Single().Nearby.Select(c => c.CarId), Is.EqualTo(Enumerable.Range(18, 40).Reverse()));
+    }
+
+    [Test]
+    public void AFullGridInPairsIsRecordedWholeAlsoWhenTheSessionEnds()
+    {
+        const int grid = 64;
+        var rig = new Rig(cars: grid) { Lanes = Enumerable.Range(0, grid).Select(i => i * 4f).ToArray() };
+        var all = Enumerable.Range(0, grid).ToArray();
+        rig.Run(0, 10_000, all, stepMs: 50);
+        for (var round = 0; round < 2; round++)
         {
-            Assert.That(rig.Collide(car, null), Is.True);
-            rig.Recorder.ResetCar(car, 0);
-            rig.Recorder.ResetCar(car, Guid(car));
+            for (var i = 0; i < grid; i += 2)
+                Assert.That(rig.Collide(i, i + 1), Is.True);
+            rig.Run(rig.Now + 50, rig.Now + (round == 0 ? 5_050 : 2_000), all, stepMs: 50);
         }
+        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(64));
+        Assert.That(rig.Recorder.Refused, Is.EqualTo(0));
+
+        var queue = new StewardEventQueue();
+        queue.SetWanted(StewardEventKinds.All);
+        var started = Stopwatch.GetTimestamp();
+        rig.Recorder.ResetSession();
+        TestContext.Out.WriteLine($"closing 64 incidents: {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms");
+        Assert.That(rig.Clips, Has.Count.EqualTo(64));
+        Assert.That(rig.Clips.Select(c => c.TimeMs), Is.Ordered.Ascending);
+        foreach (var clip in rig.Clips)
+        {
+            Assert.That(clip.Cars, Has.Length.EqualTo(2));
+            Assert.That(clip.Nearby, Has.Length.EqualTo(40));
+            Assert.That(Times(clip.Cars[0]).First(), Is.EqualTo(clip.FromMs));
+            queue.Add(ServerStewardIncidentRecorder.ToEvent(clip, 0));
+        }
+        var (events, dropped) = queue.Take(100);
+        Assert.That((events.Length, dropped), Is.EqualTo((64, 0)));
+        TestContext.Out.WriteLine($"a clip of 2 cars and 40 around: {StewardAdjudicationBridge.EncodeEvent(events[0])!.Length} bytes");
+    }
+
+    private static long[] Gaps(StewardIncidentTrack track)
+    {
+        var times = Times(track);
+        return times.Zip(times.Skip(1), (a, b) => b - a).ToArray();
+    }
+
+    /// <summary>The car drove in its own lane from from to to with an update every 40 ms: all of it is there, nothing twice.</summary>
+    private static void AssertComplete(StewardIncidentTrack car, long from, long to)
+    {
+        Assert.That((Times(car).First(), Times(car).Last()), Is.EqualTo((from, to)));
+        Assert.That(car.Samples, Has.Length.EqualTo((to - from) / 40 + 1));
+        Assert.That(car.Samples.All(s => s.Position == At(car.CarId, s.TimeMs)), Is.True);
     }
 
     [Test]
@@ -374,10 +512,9 @@ public class StewardIncidentRecorderTests
         Assert.That(clip.Cars.Select(c => c.CarId).Order(), Is.EqualTo(new[] { 0, 1, 2, 3 }));
         Assert.That(clip.Contacts.Select(c => c.TimeMs), Is.EqualTo(new long[] { 10_000, 10_480, 11_000 }));
         Assert.That(clip.ToMs, Is.EqualTo(19_000));
-        // the cars of the newer incident keep their history from 5 s before their own first contact
-        var car2 = clip.Cars.Single(c => c.CarId == 2);
-        Assert.That(Times(car2).First(), Is.EqualTo(5_480));
-        Assert.That(Times(car2).Last(), Is.EqualTo(19_000));
+        foreach (var car in clip.Cars)
+            AssertComplete(car, 5_000, 19_000);
+        Assert.That(clip.Nearby.Select(c => c.CarId), Is.EqualTo(new[] { 4 }));
     }
 
     [Test]
@@ -398,20 +535,22 @@ public class StewardIncidentRecorderTests
     }
 
     [Test]
-    public void AMergeKeepsAtMostTheParticipantCap()
+    public void AnInvolvedCarWithoutRoomIsRecordedAsASurroundingOne()
     {
-        var rig = new Rig(cars: 16);
-        var all = Enumerable.Range(0, 16).ToArray();
+        var rig = new Rig(cars: 20);
+        var all = Enumerable.Range(0, 20).ToArray();
         rig.Run(0, 10_000, all);
-        for (var other = 1; other < 8; other++)
+        for (var other = 1; other < 15; other++)
             rig.Collide(0, other);
-        rig.Collide(8, 9);
-        rig.Collide(1, 8);
+        rig.Collide(16, 17);
+        rig.Collide(1, 16);
         rig.Run(10_040, 19_000, all);
 
-        Assert.That(rig.Clips, Has.Count.EqualTo(1));
-        Assert.That(rig.Clips[0].Cars.Select(c => c.CarId), Is.EqualTo(Enumerable.Range(0, 8)));
-        Assert.That(rig.Clips[0].Contacts, Has.Length.EqualTo(9));
+        var clip = rig.Clips.Single();
+        Assert.That(clip.Cars.Select(c => c.CarId), Is.EqualTo(Enumerable.Range(0, 15).Append(16)));
+        Assert.That(clip.Nearby.Select(c => c.CarId), Is.EquivalentTo(new[] { 15, 17, 18, 19 }));
+        Assert.That(clip.Nearby[0].CarId, Is.EqualTo(17), "it had a contact");
+        Assert.That(clip.Contacts, Has.Length.EqualTo(16));
     }
 
     [Test]
@@ -672,75 +811,33 @@ public class StewardIncidentRecorderTests
         var rig = new Rig();
         rig.Run(0, 10_000, [0, 1]);
         rig.Collide(0, 1);
-        rig.Now = 17_999;
+        rig.Now = 18_499;
         rig.Recorder.Poll();
         Assert.That(rig.Clips, Is.Empty);
-        rig.Now = 18_000;
+        rig.Now = 18_500;
         rig.Recorder.Poll();
         Assert.That(rig.Clips, Has.Count.EqualTo(1));
         Assert.That(Times(rig.Clips[0].Cars[0]).Last(), Is.EqualTo(10_000));
     }
 
     [Test]
-    public void ManySimultaneousCollisionsHitTheCaps()
+    public void TheOpenIncidentsAndTheContactsAreLimited()
     {
-        var rig = new Rig(cars: 60);
-        var all = Enumerable.Range(0, 60).ToArray();
+        var rig = new Rig(cars: 70);
+        var all = Enumerable.Range(0, 70).ToArray();
         rig.Run(0, 10_000, all);
-
-        // six incidents of 8 cars take all 48 slots
-        for (var i = 0; i < 6; i++)
-            for (var k = 1; k < 8; k++)
-                Assert.That(rig.Collide(i * 8, i * 8 + k), Is.True);
-        Assert.That(rig.Collide(50, 51), Is.False, "no slot left");
-        Assert.That(rig.Recorder.Refused, Is.EqualTo(1));
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(6));
-
-        // a car of a full incident still adds its contacts, up to the cap
-        for (var n = 0; n < 100; n++)
-            rig.Collide(0, 1);
-        rig.Run(10_040, 19_000, all);
-
-        Assert.That(rig.Clips, Has.Count.EqualTo(6));
-        Assert.That(rig.Clips.Select(c => c.Cars.Length), Is.All.EqualTo(8));
-        Assert.That(rig.Clips[0].Contacts, Has.Length.EqualTo(StewardIncidentRecorder.MaxContacts));
-    }
-
-    [Test]
-    public void AtMostSixteenIncidentsAreOpenAndTheyFitIntoTheQueue()
-    {
-        var rig = new Rig(cars: 40);
-        var all = Enumerable.Range(0, 40).ToArray();
-        rig.Run(0, 10_000, all);
-
         for (var i = 0; i < StewardIncidentRecorder.MaxOpenIncidents; i++)
-            Assert.That(rig.Collide(i * 2, i * 2 + 1), Is.True);
-        Assert.That(rig.Collide(34, 35), Is.False);
+            Assert.That(rig.Collide(i, null), Is.True);
+        Assert.That(rig.Collide(65, 66), Is.False);
+        Assert.That(rig.Recorder.Refused, Is.EqualTo(1));
         Assert.That(StewardIncidentRecorder.MaxOpenIncidents, Is.LessThanOrEqualTo(StewardEventQueue.MaxQueuedIncidents), "a new session closes all of them at once");
-        Assert.That(rig.Recorder.OpenIncidents, Is.EqualTo(StewardIncidentRecorder.MaxOpenIncidents));
 
+        for (var n = 0; n < 100; n++)
+            Assert.That(rig.Collide(0, null), Is.True);
         rig.Run(10_040, 19_000, all);
         Assert.That(rig.Clips, Has.Count.EqualTo(StewardIncidentRecorder.MaxOpenIncidents));
-        Assert.That(rig.Collide(34, 35), Is.True, "free again once they closed");
-    }
-
-    [Test]
-    public void ACarCannotSpamIncidents()
-    {
-        var rig = new Rig();
-        rig.Run(0, 10_000, [0]);
-        var opened = new List<long>();
-        for (var t = 10_000L; t <= 73_000; t += 9_000) // each incident has closed before the next collision
-        {
-            rig.Run(t - 8_960, t, [0]);
-            var open = rig.Recorder.OpenIncidents;
-            if (rig.Collide(0, null) && rig.Recorder.OpenIncidents > open)
-                opened.Add(t);
-        }
-
-        // a burst of 3, then one more per 20 s
-        Assert.That(opened, Is.EqualTo(new long[] { 10_000, 19_000, 28_000, 37_000, 55_000, 73_000 }));
-        Assert.That(rig.Recorder.Refused, Is.EqualTo(2), "every try without a token is counted");
+        Assert.That(rig.Clips.Single(c => c.CarId == 0).Contacts, Has.Length.EqualTo(StewardIncidentRecorder.MaxContacts));
+        Assert.That(rig.Collide(65, 66), Is.True, "free again once they closed");
     }
 
     [Test]
@@ -749,18 +846,18 @@ public class StewardIncidentRecorderTests
         var rig = new Rig();
         rig.Run(0, 10_000, [0]);
         var opened = 0;
-        for (var t = 10_000L; t <= 22_000; t += 3_000)
+        for (var t = 10_000L; t <= 14_000; t += 400)
         {
-            rig.Run(t - 2_960, t, [0]);
-            var open = rig.Recorder.OpenIncidents;
-            if (rig.Collide(0, null) && rig.Recorder.OpenIncidents > open)
+            rig.Run(t - 360, t, [0]);
+            if (rig.Collide(0, null))
                 opened++;
             // the driver leaves and comes back between the collisions
             rig.Recorder.ResetCar(0, 0);
             rig.Recorder.ResetCar(0, Guid(0));
         }
 
-        Assert.That(opened, Is.EqualTo(3), "the burst of 3, no refill by reconnecting within 20 s");
+        Assert.That(opened, Is.EqualTo(3), "the burst of 3, the next one after 5 s");
+        Assert.That(rig.Recorder.Refused, Is.EqualTo(8), "every try without a token is counted");
     }
 
     [Test]
@@ -776,7 +873,7 @@ public class StewardIncidentRecorderTests
             rig.Run(t - 387, t, all, stepMs: 13);
             rig.Collide(1, 0);
         }
-        rig.Run(14_813, 20_500, all, stepMs: 13);
+        rig.Run(14_813, 21_000, all, stepMs: 13);
 
         var clip = rig.Clips.Single();
         Assert.That(clip.ToMs - clip.FromMs, Is.EqualTo(15_000), "the longest clip");
@@ -798,13 +895,21 @@ public class StewardIncidentRecorderTests
     [Test]
     public void ThinningKeepsTheFirstAndTheLast()
     {
-        var samples = Enumerable.Range(0, 1000).Select(i => new StewardClipSample { TimeMs = i }).ToArray();
-        var thinned = StewardIncidentRecorder.Thin(samples, 400);
-        Assert.That(thinned, Has.Length.EqualTo(400));
-        Assert.That(thinned[0].TimeMs, Is.EqualTo(0));
-        Assert.That(thinned[^1].TimeMs, Is.EqualTo(999));
-        Assert.That(thinned.Select(s => s.TimeMs), Is.Unique.And.Ordered.Ascending);
-        Assert.That(StewardIncidentRecorder.Thin(samples.AsSpan(0, 10), 400), Has.Length.EqualTo(10));
+        var kept = Enumerable.Range(0, 400).Select(k => StewardIncidentRecorder.Thinned(k, 1000, 400)).ToArray();
+        Assert.That((kept[0], kept[^1]), Is.EqualTo((0, 999)));
+        Assert.That(kept, Is.Unique.And.Ordered.Ascending);
+        Assert.That(Enumerable.Range(0, 10).Select(k => StewardIncidentRecorder.Thinned(k, 10, 10)), Is.EqualTo(Enumerable.Range(0, 10)));
+    }
+
+    [TestCase(2, 800, 40, 400, 150)]
+    [TestCase(16, 6400, 0, 400, 151)]
+    [TestCase(4, 1560, 40, 400, 131)]
+    [TestCase(16, 6400, 40, 237, 75)]
+    [TestCase(0, 0, 0, 400, 151)]
+    public void TheSamplesOfAClipAreShared(int involved, int samples, int nearby, int perInvolved, int perNearby)
+    {
+        Assert.That(StewardIncidentRecorder.SampleShares(involved, samples, nearby), Is.EqualTo((perInvolved, perNearby)));
+        Assert.That(Math.Min(samples, involved * perInvolved) + nearby * perNearby, Is.LessThanOrEqualTo(StewardIncidentRecorder.MaxSamplesPerClip));
     }
 
     [TestCase(17)]
@@ -814,8 +919,9 @@ public class StewardIncidentRecorderTests
     [TestCase(50)]
     public void AContactInTheLongestClipStaysWellSampled(int intervalMs)
     {
-        var samples = Enumerable.Range(0, 15_000 / intervalMs + 1).Select(i => new StewardClipSample { TimeMs = i * intervalMs }).ToArray();
-        var times = StewardIncidentRecorder.Thin(samples, StewardIncidentRecorder.MaxSamplesPerCar).Select(s => s.TimeMs).ToArray();
+        var count = 15_000 / intervalMs + 1;
+        var kept = Math.Min(count, StewardIncidentRecorder.MaxSamplesPerCar);
+        var times = Enumerable.Range(0, kept).Select(k => StewardIncidentRecorder.Thinned(k, count, kept) * intervalMs).ToArray();
         Assert.That(times.Zip(times.Skip(1), (a, b) => b - a), Is.All.LessThanOrEqualTo(75));
     }
 
@@ -829,7 +935,8 @@ public class StewardIncidentRecorderTests
         };
         var clip = new StewardIncidentClip(3, 76561198000000003, 2, 1, 10_000, 5_000, 18_000,
             [new StewardIncidentContact(10_000, 3, 5, 42.25f, new Vector3(1, 2, 3)), new StewardIncidentContact(10_100, 5, null, 10, Vector3.Zero)],
-            [new StewardIncidentTrack(3, 76561198000000003, false, samples), new StewardIncidentTrack(5, 76561198000000005, true, [])]);
+            [new StewardIncidentTrack(3, 76561198000000003, false, samples), new StewardIncidentTrack(5, 76561198000000005, true, [])],
+            [new StewardIncidentTrack(7, 76561198000000007, false, [samples[1]])]);
 
         var json = System.Text.Encoding.UTF8.GetString(StewardAdjudicationBridge.EncodeEvent(ServerStewardIncidentRecorder.ToEvent(clip, 1_733_670_000_000))!);
         TestContext.Out.WriteLine(json);
@@ -849,55 +956,85 @@ public class StewardIncidentRecorderTests
 
         Assert.That(json, Does.Contain("\"contacts\":[[0,3,5,42.3,1,2,3],[100,5,null,10,0,0,0]]"));
         Assert.That(json, Does.Contain("\"cars\":[{\"carId\":3,\"guid\":\"76561198000000003\",\"samples\":[[-5000,1.23,-2.01,1234.57,12.3,0,-3.2,-2.283,0.12346],[40,1,2,3,0,0,0,-0.5,null]]}"));
-        Assert.That(json, Does.Contain("{\"carId\":5,\"guid\":\"76561198000000005\",\"samples\":[],\"left\":true}"));
+        Assert.That(json, Does.Contain("{\"carId\":5,\"guid\":\"76561198000000005\",\"samples\":[],\"left\":true}]"));
+        Assert.That(json, Does.Contain("\"nearby\":[{\"carId\":7,\"guid\":\"76561198000000007\",\"samples\":[[40,1,2,3,0,0,0,-0.5,null]]}]"));
         Assert.That(root.GetProperty("cars")[0].TryGetProperty("left", out _), Is.False, "left only when true");
     }
 
     [Test]
-    public void TheWorstCaseIncidentStaysFarBelowTheBodyLimit()
+    public void TheWorstCaseIncidentFitsIntoABatch()
     {
-        // the longest numbers the format writes: positions near the 100 km limit, velocities near 1000 m/s, every field set
-        var samples = Enumerable.Range(0, StewardIncidentRecorder.MaxSamplesPerCar).Select(i => new StewardClipSample
+        // 16 involved and 40 surrounding cars over the longest clip at the highest rate, every one leaves at its end, and the
+        // longest numbers the format writes: positions near the 100 km limit, velocities near 1000 m/s, every field set
+        const int cars = 56;
+        var now = 1_000_000_000L;
+        var clips = new List<StewardIncidentClip>();
+        var recorder = new StewardIncidentRecorder(256, 60, () => now, new Sink(clips)) { Enabled = true };
+        for (var i = 0; i < cars; i++)
+            recorder.ResetCar(200 + i, Guid(i));
+        void Run(long ms)
         {
-            TimeMs = 10_000 - StewardIncidentRecorder.HistoryMs + i * 15_000 / (StewardIncidentRecorder.MaxSamplesPerCar - 1),
-            Position = new Vector3(-99999.99f, -99999.99f, -99999.99f),
-            Velocity = new Vector3(-999.94f, -999.94f, -999.94f),
-            Heading = -3.1414f,
-            Spline = 0.12345f,
-        }).ToArray();
-        var cars = Enumerable.Range(0, StewardIncidentRecorder.MaxParticipants)
-            .Select(i => new StewardIncidentTrack(200 + i, 76561198000000000 + (ulong)i, true, samples)).ToArray();
-        var contacts = Enumerable.Range(0, StewardIncidentRecorder.MaxContacts)
-            .Select(i => new StewardIncidentContact(10_000 + StewardIncidentRecorder.MaxIncidentMs, 254, 253, -9999.94f, new Vector3(-99999.99f))).ToArray();
-        var clip = new StewardIncidentClip(254, 76561198000000000, int.MaxValue, int.MaxValue, 10_000, 5_000, 20_000, contacts, cars);
+            for (var until = now + ms; now < until;)
+            {
+                now += 13;
+                for (var i = 0; i < cars; i++)
+                    recorder.Update(200 + i, new Vector3(-99999.99f), new Vector3(-999.94f), -3.1414f, 0.12345f, now);
+            }
+        }
 
-        var json = StewardAdjudicationBridge.EncodeEvent(ServerStewardIncidentRecorder.ToEvent(clip, long.MaxValue));
-        TestContext.Out.WriteLine($"worst case incident: {json!.Length} bytes");
+        Run(6_000);
+        for (var i = 1; i < 16; i++)
+            recorder.Collision(200, Guid(0), 200 + i, Guid(i), 3599.94f, new Vector3(-99999.99f), int.MaxValue, int.MaxValue);
+        Run(4_900);
+        for (var i = 0; i < StewardIncidentRecorder.MaxContacts; i++)
+            recorder.Collision(200, Guid(0), 201, Guid(1), 3599.94f, new Vector3(-99999.99f), int.MaxValue, int.MaxValue);
+        Run(5_050);
+        for (var i = 0; i < cars; i++)
+            recorder.ResetCar(200 + i, 0);
+        now += 1_000;
+        recorder.Poll();
 
-        Assert.That(json.Length, Is.LessThan(StewardEventStream.MaxBatchBytes / 2), "at most half the body limit of a batch");
-        Assert.That(System.Text.Encoding.UTF8.GetString(json), Does.Contain("[-5000,-99999.99,-99999.99,-99999.99,-999.9,-999.9,-999.9,-3.141,0.12345]"));
+        var clip = clips.Single();
+        Assert.That((clip.Cars.Length, clip.Nearby.Length, clip.Contacts.Length), Is.EqualTo((16, 40, 64)));
+        Assert.That(clip.Cars.Select(c => c.Samples.Length), Is.All.EqualTo(237));
+        Assert.That(clip.Nearby.Select(c => c.Samples.Length), Is.All.EqualTo(75));
+        Assert.That(clip.Cars.Concat(clip.Nearby).Select(c => c.Left), Is.All.True);
+        Assert.That(clip.Cars.SelectMany(Gaps), Is.All.LessThanOrEqualTo(78));
+        Assert.That(clip.Nearby.SelectMany(Gaps), Is.All.LessThanOrEqualTo(221));
+
+        var json = StewardAdjudicationBridge.EncodeEvent(ServerStewardIncidentRecorder.ToEvent(clip, long.MaxValue))!;
+        TestContext.Out.WriteLine($"worst case incident: {json.Length} bytes, the longest sample {LongestSample} bytes");
+        Assert.That(System.Text.Encoding.UTF8.GetString(json), Does.Contain(",-99999.99,-99999.99,-99999.99,-999.9,-999.9,-999.9,-3.141,0.12345]"));
+        Assert.That(json.Length + StewardAdjudicationBridge.EventsEnvelopeBytes, Is.LessThanOrEqualTo(StewardEventStream.MaxBatchBytes));
+        // also when every sample were as long as the longest
+        Assert.That(StewardIncidentRecorder.MaxSamplesPerClip * LongestSample + (json.Length - clip.Cars.Concat(clip.Nearby).Sum(c => c.Samples.Sum(s => SampleBytes(s, clip.TimeMs)))),
+            Is.LessThanOrEqualTo(StewardEventStream.MaxBatchBytes - StewardAdjudicationBridge.EventsEnvelopeBytes));
     }
 
+    private static readonly int LongestSample = "[-5000,-99999.99,-99999.99,-99999.99,-999.9,-999.9,-999.9,-3.141,0.12345],".Length;
+
+    private static int SampleBytes(StewardClipSample s, long baseMs) => LongestSample - "-5000".Length + (s.TimeMs - baseMs).ToString().Length;
+
     [Test]
-    public void TheQueueKeepsAtMostSixteenIncidents()
+    public void TheQueueKeepsAtMostSixtyFourIncidents()
     {
         var queue = new StewardEventQueue();
         queue.SetWanted(StewardEventKinds.All);
         StewardEvent Event(string kind, int car) => ServerStewardEventSource.Event(kind, car, 76561198000000001, 2, 1, 1000, 0);
 
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 68; i++)
         {
             queue.Add(Event(StewardEventKinds.Incident, i));
             queue.Add(Event(StewardEventKinds.JumpStart, i));
         }
 
-        var (events, dropped) = queue.Take(100);
+        var (events, dropped) = queue.Take(200);
         Assert.That(dropped, Is.EqualTo(4));
-        Assert.That(events.Where(e => e.Kind == StewardEventKinds.Incident).Select(e => e.CarId), Is.EqualTo(Enumerable.Range(4, 16)), "the oldest incidents went");
-        Assert.That(events.Count(e => e.Kind == StewardEventKinds.JumpStart), Is.EqualTo(20), "other kinds are not touched");
+        Assert.That(events.Where(e => e.Kind == StewardEventKinds.Incident).Select(e => e.CarId), Is.EqualTo(Enumerable.Range(4, 64)), "the oldest incidents went");
+        Assert.That(events.Count(e => e.Kind == StewardEventKinds.JumpStart), Is.EqualTo(68), "other kinds are not touched");
 
         // the count follows what leaves the queue
-        for (var i = 0; i < 16; i++)
+        for (var i = 0; i < 64; i++)
             queue.Add(Event(StewardEventKinds.Incident, i));
         Assert.That(queue.Take(100).Dropped, Is.EqualTo(0));
     }
@@ -933,7 +1070,7 @@ public class StewardIncidentRecorderTests
         }
 
         Run(100_000); // warm up (JIT)
-        // an open incident: its cars append to their slots as well (the clock stands, so it never closes here)
+        // an open incident changes nothing for an update (the clock stands, so it never closes here)
         now = tick * 34;
         recorder.Collision(0, Guid(0), 1, Guid(1), 50, Vector3.Zero, 1, 0);
         Assert.That(recorder.OpenIncidents, Is.EqualTo(1));
