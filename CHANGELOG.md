@@ -3,6 +3,10 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- AI traffic no longer stops on a short closed track where every point is within the spawn safety distance of a player: the search for a spawn point in front of a player gives up after 1000 steps (5000 spline points), like the one behind already did, and is tried again on the next AI update. Before, it walked around the loop forever, kept a core at 100 % and froze all AI cars.
+
 ## v1.10.0 (2026-12-15)
 
 - The `incident` clips for ACPitwall show the aftermath of a contact: they run until 8 s after the latest collision (at most 10 s after the first), and a collision more than 5 s after the first gets a clip of its own that runs in parallel. Up to 64 incidents with 16 involved cars each are recorded at once.

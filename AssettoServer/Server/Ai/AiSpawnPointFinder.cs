@@ -12,8 +12,9 @@ namespace AssettoServer.Server.Ai;
 /// </summary>
 public sealed class AiSpawnPointFinder
 {
-    // Ends the search for a safe point behind a player on a loop where none is safe
-    private const int MaxSafeSearchSteps = 1000;
+    // Ends the search for a safe point on a loop where none is safe, e.g. a short track with players closer than the
+    // spawn safety distance everywhere. Without it the walk never ends and the AI update stops. Each step is 5 points.
+    internal const int MaxSafeSearchSteps = 1000;
 
     private readonly AiSpline _spline;
     private readonly JunctionEvaluator _junctionEvaluator;
@@ -78,8 +79,10 @@ public sealed class AiSpawnPointFinder
             direction = Vector3.Dot(ops.GetForwardVector(spawnPointId), velocity) > 0 ? 1 : -1;
         }
 
-        while (spawnPointId >= 0 && !isPositionSafe(spawnPointId))
+        for (int steps = 0; spawnPointId >= 0 && !isPositionSafe(spawnPointId); steps++)
         {
+            if (steps >= MaxSafeSearchSteps)
+                return -1;
             spawnPointId = _junctionEvaluator.Traverse(spawnPointId, direction * 5);
         }
 

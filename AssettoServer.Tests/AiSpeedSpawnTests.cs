@@ -584,6 +584,55 @@ public class AiSpeedSpawnTests
         var finder = new AiSpawnPointFinder(spline.Spline, new JunctionEvaluator(spline.Spline, false), aiParams, new Random(43));
         Assert.That(finder.GetSpawnPoint(position, Road * 5, _ => true), Is.EqualTo(-1));
     }
+
+    // --- A loop on which no point is safe (players closer than the safety distance everywhere) ---
+
+    /// <summary>
+    /// Runs <see cref="AiSpawnPointFinder.GetSpawnPoint"/> on a worker thread, so a search that never ends fails the
+    /// test instead of hanging the run
+    /// </summary>
+    private static int SpawnPointWithin(TimeSpan timeout, AiSpawnPointFinder finder, Vector3 position, Vector3 velocity, Func<int, bool> isSafe)
+    {
+        var search = Task.Run(() => finder.GetSpawnPoint(position, velocity, isSafe));
+        Assert.That(search.Wait(timeout), Is.True, "the spawn point search did not end");
+        return search.Result;
+    }
+
+    [TestCase(false, 12f)] // fixed rules
+    [TestCase(true, 12f)]  // speed dependent, in front
+    [TestCase(true, 5f)]   // speed dependent, behind and in front
+    public void LoopWithoutASafePointFindsNoPoint(bool speedDependent, float speed)
+    {
+        // A 400 m loop: the search walks around it again and again
+        using var spline = new TestSpline([("loop", AiTestSplines.Circle(400, 200))]);
+        var aiParams = new AiParams { SpeedDependentSpawning = speedDependent, BehindSpawnShare = 1, MinSpawnDistancePoints = 10, MaxSpawnDistancePoints = 20 };
+        var position = spline.Spline.Points[spline.Id("loop", 0)].Position;
+        var velocity = spline.Spline.Operations.GetForwardVector(spline.Id("loop", 0)) * speed;
+        int checks = 0;
+        var finder = new AiSpawnPointFinder(spline.Spline, new JunctionEvaluator(spline.Spline, false), aiParams, new Random(37));
+
+        int pointId = SpawnPointWithin(TimeSpan.FromSeconds(10), finder, position, velocity, _ => { Interlocked.Increment(ref checks); return false; });
+
+        Assert.That(pointId, Is.EqualTo(-1));
+        // Bounded per search: one walk in front, at most one behind
+        Assert.That(checks, Is.LessThanOrEqualTo(2 * (AiSpawnPointFinder.MaxSafeSearchSteps + 1)));
+    }
+
+    [Test]
+    public void LoopSpawnsOnceAPointIsFreeAgain()
+    {
+        using var spline = new TestSpline([("loop", AiTestSplines.Circle(400, 200))]);
+        var aiParams = new AiParams { SpeedDependentSpawning = false, MinSpawnDistancePoints = 10, MaxSpawnDistancePoints = 20 };
+        var position = spline.Spline.Points[spline.Id("loop", 0)].Position;
+        var velocity = spline.Spline.Operations.GetForwardVector(spline.Id("loop", 0)) * 12;
+        var finder = new AiSpawnPointFinder(spline.Spline, new JunctionEvaluator(spline.Spline, false), aiParams, new Random(41));
+
+        Assert.That(SpawnPointWithin(TimeSpan.FromSeconds(10), finder, position, velocity, _ => false), Is.EqualTo(-1));
+
+        // The players moved on: half the loop is free, the search reaches it from wherever it starts
+        int found = SpawnPointWithin(TimeSpan.FromSeconds(10), finder, position, velocity, id => id >= spline.Id("loop", 100));
+        Assert.That(found, Is.GreaterThanOrEqualTo(spline.Id("loop", 100)));
+    }
 }
 
 public class AiParamsValidatorTests
