@@ -700,6 +700,7 @@ public class ACTcpClient : IClient
                 Name = Name,
                 Nation = NationCode
             }, this);
+            _entryCarManager.BroadcastBallast(EntryCar, this);
         }
     }
 

@@ -57,7 +57,7 @@ internal sealed class ServerStewardCommandTarget : IStewardCommandTarget
             client.EntryCar.Ballast = kg;
         if (restrictor is { } value)
             client.EntryCar.Restrictor = value;
-        client.SendPacket(new BallastUpdate { SessionId = client.SessionId, BallastKg = client.EntryCar.Ballast, Restrictor = client.EntryCar.Restrictor });
+        _entryCarManager.BroadcastBallast(client.EntryCar);
         return true;
     }
 

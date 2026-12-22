@@ -220,7 +220,7 @@ public class AdminModule : ACModuleBase
         }
         
         player.EntryCar.Restrictor = restrictor;
-        player.SendPacket(new BallastUpdate { SessionId = player.SessionId, BallastKg = player.EntryCar.Ballast, Restrictor = player.EntryCar.Restrictor });
+        _entryCarManager.BroadcastBallast(player.EntryCar);
         Reply("Restrictor set.");
     }
         
@@ -240,7 +240,7 @@ public class AdminModule : ACModuleBase
         }
         
         player.EntryCar.Ballast = ballastKg.Value;
-        player.SendPacket(new BallastUpdate { SessionId = player.SessionId, BallastKg = player.EntryCar.Ballast, Restrictor = player.EntryCar.Restrictor });
+        _entryCarManager.BroadcastBallast(player.EntryCar);
         Reply("Ballast set.");
     }
 

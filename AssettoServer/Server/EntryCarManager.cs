@@ -162,6 +162,13 @@ public class EntryCarManager : HostedLifecycleService
     }
 
     /// <summary>
+    /// Tells every client that finished loading the ballast and restrictor of <paramref name="car"/>. A client that is
+    /// still loading gets the current values of all cars with its first update.
+    /// </summary>
+    internal void BroadcastBallast(EntryCar car, ACTcpClient? sender = null) =>
+        BroadcastPacket(new BallastUpdate { SessionId = car.SessionId, BallastKg = car.Ballast, Restrictor = car.Restrictor }, sender);
+
+    /// <summary>
     /// Tells every client that finished loading how to show <paramref name="target"/> (<see cref="SoloSessionPolicy.Visibility"/>):
     /// per client, because a player always sees their own car.
     /// </summary>

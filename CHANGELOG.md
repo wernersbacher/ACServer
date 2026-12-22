@@ -5,6 +5,7 @@ the upstream commit it is based on.
 
 ## Unreleased
 
+- Ballast and restrictor of a car are sent to all players when its driver joins and when they are changed live. Before, players already on the track saw 0 for a driver who joined later.
 - AI traffic no longer stops on a short closed track where every point is within the spawn safety distance of a player: the search for a spawn point in front of a player gives up after 1000 steps (5000 spline points), like the one behind already did, and is tried again on the next AI update. Before, it walked around the loop forever, kept a core at 100 % and froze all AI cars.
 
 ## v1.10.0 (2026-12-15)
