@@ -69,7 +69,7 @@ public class ReplaySaveTests
         Assert.That(Directory.Exists(_directory), Is.False, "the test must leave no temp files behind");
     }
 
-    private async Task<Rig> CreateRigAsync(Action<ReplayConfiguration>? configure = null)
+    private async Task<Rig> CreateRigAsync(Action<ReplayConfiguration>? configure = null, string extraConfig = "")
     {
         var cfg = Path.Join(_directory, "cfg");
         Directory.CreateDirectory(cfg);
@@ -102,7 +102,7 @@ public class ReplaySaveTests
 
 
             """)));
-        File.WriteAllText(Path.Join(cfg, "extra_cfg.yml"), "Mode: Freeroam\n");
+        File.WriteAllText(Path.Join(cfg, "extra_cfg.yml"), "Mode: Freeroam\n" + extraConfig);
 
         var config = new ACServerConfiguration(null, ConfigurationLocations.FromOptions(null, Path.Join(cfg, "server_cfg.ini"), null), false, null, false);
 
@@ -121,7 +121,7 @@ public class ReplaySaveTests
         {
             // small segments, so 90 s of frames roll over several times
             MinSegmentSizeKilobytes = 40,
-            MaxSegmentSizeKilobytes = 100,
+            MaxSegmentSizeKilobytes = 60,
             ReplayDurationSeconds = 120,
             OutputDirectory = "replays"
         };
@@ -323,6 +323,53 @@ public class ReplaySaveTests
         var replay = ReadKunos(ReadSingleEntry(path + ".zip"));
         Assert.That(replay.RecordedFrames, Is.EqualTo((uint)expectedFrames));
         if (expectedFrames > 0) AssertFrames(replay, expectedFrames, start);
+    }
+
+    // half as many updates as frames: the file has the car in between them, not every position twice
+    [Test]
+    public async Task LateUpdatesAreEvenInTheFile()
+    {
+        var rig = await CreateRigAsync();
+        for (var i = 0; i < 400; i++)
+        {
+            rig.Session.Now = i * FrameIntervalMs;
+            rig.Segments.AddFrame(CarCount, 0, CarCount, rig.Metadata.Index, rig.Session.Now, static (ref ReplayFrame frame, long now) =>
+            {
+                frame.Header.ServerTime = now;
+                var sent = Math.Max(1, now - now % 100 - 60);
+                var status = new Shared.Model.CarStatus { Timestamp = sent, Position = new(sent * 0.03f, 0, 0), Velocity = new(30, 0, 0) };
+                for (var c = 0; c < CarCount; c++)
+                {
+                    frame.CarFrames[c].FromCarStatus((byte)c, (ushort)c, status, now);
+                    frame.CarFrames[c].AiMappingStartIndex = (short)c;
+                    frame.AiMappings[c] = 0;
+                }
+            });
+        }
+
+        var path = Path.Join(_directory, "out", "replay_even.acreplay");
+        await rig.Service.SaveReplayAsync(5_000, 15_000, 0, path);
+
+        var replay = ReadKunos(ReadSingleEntry(path + ".zip"));
+        Assert.That(replay.RecordedFrames, Is.EqualTo(200u));
+        foreach (var car in replay.CarData)
+            for (var f = 0; f < car.Frames.Length; f++)
+                Assert.That(car.Frames[f].WorldTranslation.X, Is.EqualTo((5_000 + f * FrameIntervalMs) * 0.03).Within(0.01), $"frame {f}");
+    }
+
+    // frames are recorded per tick of the server, so its rate decides about the interval, not that of the clients
+    [Test]
+    public async Task TheIntervalIsThatOfTheServerTicks()
+    {
+        var rig = await CreateRigAsync(c => c.RefreshRateDivisor = 2, "Network:\n  ServerTickRateHz: 80\n");
+        Feed(rig, 20);
+        var path = Path.Join(_directory, "out", "replay_rate.acreplay");
+
+        await rig.Service.SaveReplayAsync(5_000, 15_000, 0, path);
+
+        var replay = ReadKunos(ReadSingleEntry(path + ".zip"));
+        Assert.That(replay.IntervalMs, Is.EqualTo(25));
+        Assert.That(replay.RecordedFrames, Is.EqualTo(400u));
     }
 
     [Test]

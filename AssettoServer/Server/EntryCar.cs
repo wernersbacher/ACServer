@@ -262,24 +262,28 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             Log.Debug("Status flag from {0:X} to {1:X}", Status.StatusFlag, positionUpdate.StatusFlag);
         }*/
 
-        Status.Timestamp = _positionUpdateSequencer.SanitizeTimestamp(
+        // A session change replaces Status on another thread
+        var status = Status;
+        status.BeginUpdate();
+        status.Timestamp = _positionUpdateSequencer.SanitizeTimestamp(
             PositionUpdateSequencer.GetRawTimestamp(LastRemoteTimestamp, TimeOffset, ClockSync.HasEstimate, serverTime), serverTime);
-        Status.PakSequenceId = positionUpdate.PakSequenceId;
-        Status.Position = positionUpdate.Position;
-        Status.Rotation = positionUpdate.Rotation;
-        Status.Velocity = positionUpdate.Velocity;
-        Status.TyreAngularSpeed[0] = positionUpdate.TyreAngularSpeedFL;
-        Status.TyreAngularSpeed[1] = positionUpdate.TyreAngularSpeedFR;
-        Status.TyreAngularSpeed[2] = positionUpdate.TyreAngularSpeedRL;
-        Status.TyreAngularSpeed[3] = positionUpdate.TyreAngularSpeedRR;
-        Status.SteerAngle = positionUpdate.SteerAngle;
-        Status.WheelAngle = positionUpdate.WheelAngle;
-        Status.EngineRpm = positionUpdate.EngineRpm;
-        Status.Gear = positionUpdate.Gear;
-        Status.StatusFlag = positionUpdate.StatusFlag;
-        Status.PerformanceDelta = positionUpdate.PerformanceDelta;
-        Status.Gas = positionUpdate.Gas;
-        Status.NormalizedPosition = positionUpdate.NormalizedPosition;
+        status.PakSequenceId = positionUpdate.PakSequenceId;
+        status.Position = positionUpdate.Position;
+        status.Rotation = positionUpdate.Rotation;
+        status.Velocity = positionUpdate.Velocity;
+        status.TyreAngularSpeed[0] = positionUpdate.TyreAngularSpeedFL;
+        status.TyreAngularSpeed[1] = positionUpdate.TyreAngularSpeedFR;
+        status.TyreAngularSpeed[2] = positionUpdate.TyreAngularSpeedRL;
+        status.TyreAngularSpeed[3] = positionUpdate.TyreAngularSpeedRR;
+        status.SteerAngle = positionUpdate.SteerAngle;
+        status.WheelAngle = positionUpdate.WheelAngle;
+        status.EngineRpm = positionUpdate.EngineRpm;
+        status.Gear = positionUpdate.Gear;
+        status.StatusFlag = positionUpdate.StatusFlag;
+        status.PerformanceDelta = positionUpdate.PerformanceDelta;
+        status.Gas = positionUpdate.Gas;
+        status.NormalizedPosition = positionUpdate.NormalizedPosition;
+        status.EndUpdate();
 
         PositionUpdateApplied?.Invoke(this);
     }

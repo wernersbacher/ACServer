@@ -21,15 +21,36 @@ public struct ReplayCarFrame
     public byte Brake;
     public byte SessionId;
     public short AiMappingStartIndex;
+    /// <summary>How long before the server time of the frame the car was in this state (ms); <see cref="NoSample"/> without a position update yet.</summary>
+    public short SampleAgeMs;
+    /// <summary>Frames with the same id show one uninterrupted drive (<see cref="ReplayMotionIds"/>).</summary>
+    public ushort MotionId;
+
+    public const short NoSample = short.MinValue;
+    private const int MaxCopyAttempts = 20;
 
     private static float DecodeAngularSpeed(float speed)
     {
         speed -= 100;
+        if (speed == 0) return 0; // a standing wheel, not 0 / 0
         var sign = Math.Sign(speed);
         return (MathF.Pow(10.0f, speed / sign / 20.0f) - 1.0f) * sign;
     }
     
-    public void FromCarStatus(byte sessionId, CarStatus status)
+    /// <summary>Copies the state of a car for the frame of <paramref name="serverTime"/>, without mixing two position updates.</summary>
+    public void FromCarStatus(byte sessionId, ushort motionId, CarStatus status, long serverTime)
+    {
+        SpinWait spin = default;
+        for (var i = 0; i < MaxCopyAttempts; i++)
+        {
+            var version = status.GetVersion();
+            Copy(sessionId, motionId, status, serverTime);
+            if (status.IsUnchangedSince(version)) return;
+            spin.SpinOnce(-1); // never sleeps: this runs in the main loop
+        }
+    }
+
+    private void Copy(byte sessionId, ushort motionId, CarStatus status, long serverTime)
     {
         var angularSpeeds = new HalfArray4();
         for (int i = 0; i < 4; i++)
@@ -48,6 +69,10 @@ public struct ReplayCarFrame
         WheelAngularSpeed = angularSpeeds;
         Steer = (Half)(status.SteerAngle - 127);
         AiMappingStartIndex = -1;
+        MotionId = motionId;
+        // An update can be applied after the server time of the frame was read, so the age can be negative
+        var timestamp = status.Timestamp;
+        SampleAgeMs = timestamp == 0 ? NoSample : (short)Math.Clamp(serverTime - timestamp, -short.MaxValue, short.MaxValue);
     }
     
     public void ToWriter(BinaryWriter writer, bool connected, EntryCarExtraData extra)

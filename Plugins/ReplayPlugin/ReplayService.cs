@@ -14,6 +14,8 @@ public class ReplayService : BackgroundService, IStewardReplaySaver
     internal const long MaxFutureMs = 10_000;
     /// <summary>The oldest segment may start this long after the window start (the buffer begins with a frame).</summary>
     internal const long StartToleranceMs = 1_000;
+    /// <summary>A requested save waits this long after the end of its window: the position updates of its last moment are still on their way.</summary>
+    internal const long LateUpdatesMs = 250;
     private static readonly TimeSpan WindowPoll = TimeSpan.FromMilliseconds(50);
 
     private readonly ReplayWriter _replayWriter;
@@ -192,6 +194,9 @@ public class ReplayService : BackgroundService, IStewardReplaySaver
         {
             while (_sessionManager.ServerTimeMilliseconds < end)
                 await Task.Delay(WindowPoll, _stoppingToken);
+
+            var late = end + LateUpdatesMs - _sessionManager.ServerTimeMilliseconds;
+            if (late > 0) await Task.Delay(TimeSpan.FromMilliseconds(late), _stoppingToken);
 
             Directory.CreateDirectory(_outputDirectory);
             path = ReserveReplayPath(request.CarId, request.ReplayId);

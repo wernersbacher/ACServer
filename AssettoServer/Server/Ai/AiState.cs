@@ -583,6 +583,7 @@ public class AiState : IDisposable
         float tyreAngularSpeed = GetTyreAngularSpeed(CurrentSpeed, EntryCar.TyreDiameterMeters);
         byte encodedTyreAngularSpeed =  (byte) (Math.Clamp(MathF.Round(MathF.Log10(tyreAngularSpeed + 1.0f) * 20.0f) * Math.Sign(tyreAngularSpeed), -100.0f, 154.0f) + 100.0f);
 
+        Status.BeginUpdate();
         Status.Timestamp = _sessionManager.ServerTimeMilliseconds;
         Status.Position = position with { Y = position.Y + EntryCar.AiSplineHeightOffsetMeters };
         Status.Rotation = rotation;
@@ -601,6 +602,7 @@ public class AiState : IDisposable
                             | GetWiperSpeed(_weatherManager.CurrentWeather.RainIntensity)
                             | _indicator;
         Status.Gear = 2;
+        Status.EndUpdate();
     }
         
     private static float GetTyreAngularSpeed(float speed, float wheelDiameter)

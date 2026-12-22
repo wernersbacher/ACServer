@@ -3,6 +3,11 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- Cars drive evenly in saved replays: `ReplayPlugin` places every car where it was at the time of the frame, calculated from the timestamps of its position updates, instead of repeating the last position while a packet is late and then jumping. All cars are shown at the same server time.
+- Saved replays play at the right speed with `ServerTickRateHz` set, and a moment of the requested window is at its exact place in the file even if the server skipped ticks.
+
 ## v1.10.1 (2026-12-22)
 
 - Ballast and restrictor of a car are sent to all players when its driver joins and when they are changed live. Before, players already on the track saw 0 for a driver who joined later.

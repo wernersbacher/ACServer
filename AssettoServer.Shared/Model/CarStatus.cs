@@ -1,4 +1,5 @@
 ﻿using System.Numerics;
+using System.Threading;
 using AssettoServer.Shared.Network.Packets.Outgoing;
 
 namespace AssettoServer.Shared.Model;
@@ -24,6 +25,24 @@ public class CarStatus
     public short PerformanceDelta { get; set; }
     public byte Gas { get; set; }
     public float NormalizedPosition { get; set; }
+
+    private int _version;
+
+    /// <summary>Marks the start of a position update (one writer at a time), so that readers on other threads notice a copy that mixes two updates.</summary>
+    public void BeginUpdate() => Interlocked.Increment(ref _version);
+
+    /// <summary>Marks the end of the position update started with <see cref="BeginUpdate"/>.</summary>
+    public void EndUpdate() => Interlocked.Increment(ref _version);
+
+    /// <summary>Call before copying values that belong together, then check the copy with <see cref="IsUnchangedSince"/>.</summary>
+    public int GetVersion() => Volatile.Read(ref _version);
+
+    /// <summary>Whether no position update was being applied at <paramref name="version"/> or started since, i.e. everything read in between is of one update.</summary>
+    public bool IsUnchangedSince(int version)
+    {
+        Interlocked.MemoryBarrier();
+        return (version & 1) == 0 && Volatile.Read(ref _version) == version;
+    }
 
     public float GetRotationAngle()
     {

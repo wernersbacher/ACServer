@@ -55,6 +55,7 @@ public class ReplayPlugin : IHostedService
     }
 
     private readonly ReplayFrameState _state = new();
+    private readonly ReplayMotionIds _motionIds = new();
     private long _counter;
 
     private void Update(ACServer sender, EventArgs args)
@@ -71,7 +72,8 @@ public class ReplayPlugin : IHostedService
             {
                 if (entryCar.Client?.HasSentFirstUpdate == true)
                 {
-                    _state.PlayerCars.Add((entryCar.SessionId, entryCar.Status));
+                    var status = entryCar.Status;
+                    _state.PlayerCars.Add((entryCar.SessionId, _motionIds.Get(status), status));
                     _state.AiFrameMapping.Add(entryCar.SessionId, []);
                     numAiMappings++;
                 }
@@ -86,7 +88,7 @@ public class ReplayPlugin : IHostedService
                         {
                             aiStateId = (short)_state.AiCars.Count;
                             _state.AiStateMapping.Add(aiState, aiStateId);
-                            _state.AiCars.Add((aiState.EntryCar.SessionId, aiState.Status));
+                            _state.AiCars.Add((aiState.EntryCar.SessionId, _motionIds.Get(aiState.Status, aiState.SpawnCounter), aiState.Status));
                         }
 
                         if (_state.AiFrameMapping.TryGetValue((byte)i, out var aiFrameMappingList))
@@ -114,10 +116,10 @@ public class ReplayPlugin : IHostedService
         short aiFrameMappingIndex = 0;
         for (int i = 0; i < self._state.PlayerCars.Count; i++)
         {
-            var status = self._state.PlayerCars[i];
-            frame.CarFrames[i].FromCarStatus(status.Item1, status.Item2);
+            var car = self._state.PlayerCars[i];
+            frame.CarFrames[i].FromCarStatus(car.SessionId, car.MotionId, car.Status, frame.Header.ServerTime);
 
-            if (self._state.AiFrameMapping.TryGetValue(status.Item1, out var aiFrameMapping))
+            if (self._state.AiFrameMapping.TryGetValue(car.SessionId, out var aiFrameMapping))
             {
                 frame.CarFrames[i].AiMappingStartIndex = aiFrameMappingIndex;
                 frame.AiMappings[aiFrameMappingIndex++] = (short)aiFrameMapping.Count;
@@ -129,8 +131,8 @@ public class ReplayPlugin : IHostedService
 
         for (int i = 0; i < self._state.AiCars.Count; i++)
         {
-            var status = self._state.AiCars[i];
-            frame.AiFrames[i].FromCarStatus(status.Item1, status.Item2);
+            var car = self._state.AiCars[i];
+            frame.AiFrames[i].FromCarStatus(car.SessionId, car.MotionId, car.Status, frame.Header.ServerTime);
         }
     }
 

@@ -40,57 +40,6 @@ public class ReplayWriter
         _segmentManager = segmentManager;
     }
 
-    private static uint GetTotalFrameCount(long startTime, long endTime, List<ReplaySegment> segments)
-    {
-        var totalCount = 0U;
-        
-        if (segments.Count == 1)
-        {
-            var segment = segments[0];
-            using var accessor = segment.CreateAccessor();
-            foreach (var frame in accessor)
-            {
-                if (frame.Header.ServerTime >= startTime && frame.Header.ServerTime < endTime)
-                {
-                    totalCount++;
-                }
-            }
-        }
-        else if (segments.Count > 1)
-        {
-            var segment = segments[0];
-            using (var accessor = segment.CreateAccessor())
-            {
-                foreach (var frame in accessor)
-                {
-                    if (frame.Header.ServerTime >= startTime)
-                    {
-                        totalCount++;
-                    }
-                }
-            }
-
-            for (int i = 1; i < segments.Count - 1; i++)
-            {
-                totalCount += (uint)segments[i].Index.Count;
-            }
-            
-            segment = segments[^1];
-            using (var accessor = segment.CreateAccessor())
-            {
-                foreach (var frame in accessor)
-                {
-                    if (frame.Header.ServerTime < endTime)
-                    {
-                        totalCount++;
-                    }
-                }
-            }
-        }
-
-        return totalCount;
-    }
-
     /// <summary>The player info index of the last frame in [startTime, endTime): who drove which car at the end of the window.</summary>
     private static uint? LastPlayerInfoIndex(long startTime, long endTime, List<ReplaySegment> segments)
     {
@@ -112,15 +61,11 @@ public class ReplayWriter
 
     public void WriteReplay(long startTime, long endTime, byte targetSessionId, string outputPath, IReadOnlyDictionary<int, string>? names = null)
     {
-        var segments = _segmentManager.Segments
-            .SkipWhile(s => s.EndTime < startTime)
-            .TakeWhile(s => s.StartTime < endTime)
-            .ToList();
-
-        if (segments.Count == 0)
-        {
-            throw new InvalidOperationException("Trying to write replay but no replay segments present");
-        }
+        // the plugin records every RefreshRateDivisor-th tick of the main loop
+        var intervalMs = 1000.0 * _configuration.RefreshRateDivisor
+                         / TickScheduler.GetEffectiveRateHz(_serverConfiguration.Extra.Network.ServerTickRateHz, _serverConfiguration.Server.RefreshRateHz);
+        var segments = _segmentManager.Segments.ToList();
+        using var timeline = new ReplayTimeline(segments, startTime, endTime, intervalMs);
 
         var filename = Path.GetFileName(outputPath);
         var tempDirectory = Directory.CreateTempSubdirectory("assettoserver-replay-");
@@ -133,11 +78,11 @@ public class ReplayWriter
             using (var playerInfoIndexStream = new MemoryStream())
             using (var playerInfoIndexWriter = new BinaryWriter(playerInfoIndexStream))
             {
-                var totalCount = GetTotalFrameCount(startTime, endTime, segments);
+                var totalCount = timeline.FrameCount;
 
                 var header = new KunosReplayHeader
                 {
-                    RecordingIntervalMs = 1000.0 / ((float)_serverConfiguration.Server.RefreshRateHz / _configuration.RefreshRateDivisor),
+                    RecordingIntervalMs = intervalMs,
                     Weather = _weather.CurrentWeather.Type.Graphics,
                     Track = _serverConfiguration.CSPTrackOptions.Track,
                     TrackConfiguration = _serverConfiguration.Server.TrackConfig,
@@ -171,66 +116,60 @@ public class ReplayWriter
                 }
 
                 var oldPosition = file.Position;
-                foreach (var segment in segments)
+                while (timeline.MoveNext())
                 {
-                    using var accessor = segment.CreateAccessor();
+                    var frame = timeline.Frame;
 
-                    foreach (var frame in accessor)
+                    file.Seek(trackFramesPosition, SeekOrigin.Begin);
+                    writer.WriteStruct(new KunosReplayTrackFrame
                     {
-                        if (frame.Header.ServerTime < startTime) continue;
-                        if (frame.Header.ServerTime >= endTime) break; // same range as GetTotalFrameCount: [startTime, endTime)
+                        SunAngle = frame.Header.SunAngle
+                    });
+                    trackFramesPosition = file.Position;
 
-                        file.Seek(trackFramesPosition, SeekOrigin.Begin);
-                        writer.WriteStruct(new KunosReplayTrackFrame
+                    playerInfoIndexWriter.Write(frame.Header.PlayerInfoIndex);
+
+                    var aiFrameMappings = Span<short>.Empty;
+                    for (int i = 0; i < _entryCarManager.EntryCars.Length; i++)
+                    {
+                        file.Seek(carFramePositions[i], SeekOrigin.Begin);
+
+                        var foundFrame = false;
+                        var foundAiMapping = false;
+                        foreach (ref var carFrame in frame.CarFrames)
                         {
-                            SunAngle = frame.Header.SunAngle
-                        });
-                        trackFramesPosition = file.Position;
-
-                        playerInfoIndexWriter.Write(frame.Header.PlayerInfoIndex);
-
-                        var aiFrameMappings = Span<short>.Empty;
-                        for (int i = 0; i < _entryCarManager.EntryCars.Length; i++)
-                        {
-                            file.Seek(carFramePositions[i], SeekOrigin.Begin);
-
-                            var foundFrame = false;
-                            var foundAiMapping = false;
-                            foreach (var carFrame in frame.CarFrames)
+                            if (carFrame.SessionId == i)
                             {
-                                if (carFrame.SessionId == i)
-                                {
-                                    foundFrame = true;
-                                    carFrame.ToWriter(writer, true, _extraData.Data[carFrame.SessionId]);
-                                }
-
-                                if (carFrame.SessionId == targetSessionId)
-                                {
-                                    foundAiMapping = true;
-                                    aiFrameMappings = frame.GetAiFrameMappings(carFrame.AiMappingStartIndex);
-                                }
-
-                                if (foundFrame && foundAiMapping) break;
+                                foundFrame = true;
+                                timeline.StateOf(in carFrame).ToWriter(writer, true, _extraData.Data[carFrame.SessionId]);
                             }
 
-                            foreach (var aiFrameMapping in aiFrameMappings)
+                            if (carFrame.SessionId == targetSessionId)
                             {
-                                ref var aiFrame = ref frame.AiFrames[aiFrameMapping];
-                                if (aiFrame.SessionId == i)
-                                {
-                                    foundFrame = true;
-                                    aiFrame.ToWriter(writer, true, _extraData.Data[aiFrame.SessionId]);
-                                    break;
-                                }
+                                foundAiMapping = true;
+                                aiFrameMappings = frame.GetAiFrameMappings(carFrame.AiMappingStartIndex);
                             }
 
-                            if (!foundFrame)
-                            {
-                                new ReplayCarFrame().ToWriter(writer, false, EntryCarExtraData.Empty);
-                            }
-
-                            carFramePositions[i] = file.Position;
+                            if (foundFrame && foundAiMapping) break;
                         }
+
+                        foreach (var aiFrameMapping in aiFrameMappings)
+                        {
+                            ref var aiFrame = ref frame.AiFrames[aiFrameMapping];
+                            if (aiFrame.SessionId == i)
+                            {
+                                foundFrame = true;
+                                timeline.StateOf(in aiFrame).ToWriter(writer, true, _extraData.Data[aiFrame.SessionId]);
+                                break;
+                            }
+                        }
+
+                        if (!foundFrame)
+                        {
+                            new ReplayCarFrame().ToWriter(writer, false, EntryCarExtraData.Empty);
+                        }
+
+                        carFramePositions[i] = file.Position;
                     }
                 }
 

@@ -107,6 +107,12 @@ public sealed class ReplaySegment : IDisposable
 
     private Enumerator GetEnumerator() => new(this);
 
+    private ReplayFrame GetFrame(int index)
+    {
+        ThrowIfUnloaded();
+        return new ReplayFrame(_memory.Value[Index[index]..]);
+    }
+
     public ref struct Enumerator(ReplaySegment segment)
     {
         private int _i = -1;
@@ -121,8 +127,7 @@ public sealed class ReplaySegment : IDisposable
         {
             get
             {
-                segment.ThrowIfUnloaded();
-                return new ReplayFrame(segment._memory.Value[segment.Index[_i]..]);
+                return segment.GetFrame(_i);
             }
         }
     }
@@ -153,6 +158,11 @@ public sealed class ReplaySegment : IDisposable
             => _segment.TryAddFrame(numCarFrames, numAiFrames, numAiMappings, playerInfoIndex, state, action);
 
         public Enumerator GetEnumerator() => _segment.GetEnumerator();
+
+        /// <summary>Grows while the segment is still recorded.</summary>
+        public int FrameCount => _segment.Index.Count;
+
+        public ReplayFrame GetFrame(int index) => _segment.GetFrame(index);
 
         public ReplaySegmentAccessor(ReplaySegment segment)
         {
