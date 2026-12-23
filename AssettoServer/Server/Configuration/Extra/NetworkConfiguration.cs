@@ -74,6 +74,6 @@ public class ConnectionGhostingConfiguration
     [YamlMember(Description = "Extra clearance per m/s of speed difference to the other car, in seconds. With 0.5, a car 20 km/h faster needs about 2.8 m more. Covers the gap that closes before both players see collisions again")]
     public float ReenableClearanceSeconds { get; init; } = 0.5f;
 
-    [YamlMember(Description = "Players who become a ghost more often than this within one session are disconnected, so ghosting cannot be used as a tool. Not counted when more than half of at least 3 players on track have a bad connection at the same time, the cause is the server's side then. 0 = never disconnect")]
+    [YamlMember(Description = "Players who become a ghost more often than this within one session are disconnected, so ghosting cannot be used as a tool. A phase caused by high ping only counts once the high ping lasts (median of ClockSyncWindowSize samples). Not counted when more than half of at least 3 players on track have a bad connection at the same time, the cause is the server's side then. 0 = never disconnect")]
     public int MaxGhostEventsPerSession { get; init; } = 5;
 }

@@ -5,7 +5,13 @@ the upstream commit it is based on.
 
 ## Unreleased
 
-- `AssettoServer.LoadTest`: `--ghost <scenario>` gives the first driver a connection problem (timeout, packet loss, low update rate, high ping, repeated dropouts up to the disconnect, a car standing too close) and checks when the other drivers see its collisions switched off and on. `dev/offline-load-test.ps1` has `-Ghost`, `-SendRateHz`, `-BasePort` and `-NoBuild`, so several runs can go in parallel.
+- Connection ghosting reacts to a high ping after about 5 s instead of 12 s, and switches collisions back on just as much sooner: it uses the median of the last 3 ping samples instead of the last 16. A single spike still never makes a ghost. Such a phase counts towards `MaxGhostEventsPerSession` only once the high ping lasts (the median of the last 16 samples is above the limit as well), so a jittery ping does not disconnect anybody sooner than before.
+- When more than half of the players (at least 3 on the server) have a bad connection at the same moment, their ghost phases do not count (players who have been ghosts for more than 10 s are left out of this) towards `MaxGhostEventsPerSession`: an outage of the server's own line no longer disconnects the whole field.
+- The steward warning about the distance a ghost covered uses the highest speed during the phase and leaves out session changes, car resets and pit teleports by the server, so normal driving during a long phase no longer triggers it.
+- Players are told about the start and the end of every ghost phase, not only once in 30 s, and are warned after rejoining when the next phase will disconnect them.
+- Connection ghosting is disabled with a warning when `EnableClientMessages` is off, since the clients cannot switch collisions off then.
+- `/noclip` and the collision grace of a car reset end when the driver leaves instead of applying to the next driver of the slot; a delayed reset teleport no longer hits that driver either.
+- `AssettoServer.LoadTest`: `--ghost <scenario>` gives the first driver a connection problem (timeout, packet loss, low update rate, high ping, repeated dropouts up to the disconnect, a car standing too close, an outage of all drivers at once) and checks when the other drivers see its collisions switched off and on. `dev/offline-load-test.ps1` has `-Ghost`, `-SendRateHz`, `-BasePort` and `-NoBuild`, so several runs can go in parallel.
 
 ## v1.10.3 (2026-12-23)
 

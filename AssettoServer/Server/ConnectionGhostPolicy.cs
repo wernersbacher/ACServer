@@ -22,7 +22,9 @@ internal enum ConnectionGhostTransition
     None,
     GhostStarted,
     GhostEnded,
-    /// <summary>A ghost phase started that exceeds MaxGhostEventsPerSession, the player has to be disconnected.</summary>
+    /// <summary>The running ghost phase counts from now on: its high ping turned out to last.</summary>
+    GhostCounted,
+    /// <summary>A ghost phase started, or counts from now on, that exceeds MaxGhostEventsPerSession: the player has to be disconnected.</summary>
     Kick
 }
 
@@ -33,12 +35,20 @@ internal enum ConnectionGhostTransition
 internal sealed class ConnectionGhostPolicy
 {
     internal const int MinPlayersForSharedOutage = 3;
+    /// <summary>A ghost phase longer than this is the player's own problem, not part of an outage that starts now.</summary>
+    internal const int LastingGhostMs = 10_000;
 
     private readonly ConnectionGhostingConfiguration _configuration;
     private long _highPingSince = -1;
     private long _packetLossSince = -1;
     private long _lowRateSince = -1;
     private long _stableSince = -1;
+    // A lasting high ping, judged by the slow ping: starts and ends like a ghost phase, but counts only once however often
+    // the fast ping crosses the limit meanwhile
+    private long _sustainedPingHighSince = -1;
+    private long _sustainedPingOkSince = -1;
+    private bool _isPingSustained;
+    private bool _isSustainedPingCounted;
 
     public bool IsGhost { get; private set; }
     /// <summary>Cause of the current or, after it ended, the last ghost phase.</summary>
@@ -49,6 +59,8 @@ internal sealed class ConnectionGhostPolicy
     public int EventCount { get; private set; }
     /// <summary>Whether the current or, after it ended, the last ghost phase counts towards MaxGhostEventsPerSession.</summary>
     public bool IsCounted { get; private set; }
+    /// <summary>The ghost phase is part of a shared outage and never counts.</summary>
+    public bool IsExcused { get; private set; }
     /// <summary>The next counted ghost phase disconnects the player.</summary>
     public bool IsNextEventKick => _configuration.MaxGhostEventsPerSession > 0 && EventCount >= _configuration.MaxGhostEventsPerSession;
     public bool IsKicked { get; private set; }
@@ -73,7 +85,8 @@ internal sealed class ConnectionGhostPolicy
     /// <param name="nearestOtherCarDistance">Distance to the nearest other car in meters, <see cref="float.PositiveInfinity"/> if there is none</param>
     /// <param name="lossStats">Position update loss and rate over the last PacketLossWindowMs, ignored while not valid</param>
     /// <param name="sharedOutage">The connections of most players are bad right now (<see cref="IsSharedOutage"/>): a ghost phase starting now is not counted</param>
-    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance, PositionUpdateLossStats lossStats, bool sharedOutage = false)
+    /// <param name="sustainedPing">Ping over a longer time. A ghost phase for high ping counts once this is above the limit too, so a jittery ping switches collisions off quickly but does not disconnect the player. null = same as <paramref name="ping"/></param>
+    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance, PositionUpdateLossStats lossStats, bool sharedOutage = false, int? sustainedPing = null)
     {
         if (IsKicked) return ConnectionGhostTransition.None;
 
@@ -102,6 +115,8 @@ internal sealed class ConnectionGhostPolicy
             _lowRateSince = now;
         bool lowRateExceeded = lowRate && now - _lowRateSince >= _configuration.PacketLossGraceMs;
 
+        UpdateSustainedPing(now, sustainedPing ?? ping);
+
         if (!IsGhost)
         {
             if (!timedOut && !packetLossExceeded && !lowRateExceeded && !highPingExceeded) return ConnectionGhostTransition.None;
@@ -113,19 +128,22 @@ internal sealed class ConnectionGhostPolicy
                 : ConnectionGhostCause.HighPing;
             GhostSince = now;
             _stableSince = -1;
-            IsCounted = !sharedOutage;
-            if (!IsCounted) return ConnectionGhostTransition.GhostStarted;
-
-            EventCount++;
-
-            if (_configuration.MaxGhostEventsPerSession > 0 && EventCount > _configuration.MaxGhostEventsPerSession)
-            {
-                IsKicked = true;
-                return ConnectionGhostTransition.Kick;
-            }
-
-            return ConnectionGhostTransition.GhostStarted;
+            IsCounted = false;
+            IsExcused = sharedOutage;
+            return !IsExcused && (Cause != ConnectionGhostCause.HighPing || IsUncountedPingSustained)
+                ? Count(ConnectionGhostTransition.GhostStarted)
+                : ConnectionGhostTransition.GhostStarted;
         }
+
+        if (!IsCounted && !IsExcused && Cause == ConnectionGhostCause.HighPing && IsUncountedPingSustained)
+        {
+            if (!sharedOutage) return Count(ConnectionGhostTransition.GhostCounted);
+            IsExcused = true;
+        }
+
+        // A phase of another cause already counted for this connection problem
+        if (IsCounted && _isPingSustained)
+            _isSustainedPingCounted = true;
 
         // Stricter than the trigger condition, so a connection hovering around the timeout does not flap
         bool stable = !highPing && (!hasUpdateTime || updateAge <= StableUpdateAgeMs) && IsLossStable(lossStats);
@@ -152,6 +170,44 @@ internal sealed class ConnectionGhostPolicy
         _stableSince = -1;
         return ConnectionGhostTransition.GhostEnded;
     }
+
+    private bool IsUncountedPingSustained => _isPingSustained && !_isSustainedPingCounted;
+
+    private ConnectionGhostTransition Count(ConnectionGhostTransition transition)
+    {
+        IsCounted = true;
+        _isSustainedPingCounted = _isPingSustained;
+        EventCount++;
+        if (_configuration.MaxGhostEventsPerSession <= 0 || EventCount <= _configuration.MaxGhostEventsPerSession) return transition;
+
+        IsKicked = true;
+        return ConnectionGhostTransition.Kick;
+    }
+
+    private void UpdateSustainedPing(long now, int ping)
+    {
+        if (IsHighPing(_configuration, ping))
+        {
+            _sustainedPingOkSince = -1;
+            if (_sustainedPingHighSince < 0)
+                _sustainedPingHighSince = now;
+            if (now - _sustainedPingHighSince >= _configuration.HighPingGraceMs)
+                _isPingSustained = true;
+            return;
+        }
+
+        _sustainedPingHighSince = -1;
+        if (_sustainedPingOkSince < 0)
+            _sustainedPingOkSince = now;
+        if (now - _sustainedPingOkSince >= _configuration.RecoveryStableMs)
+        {
+            _isPingSustained = false;
+            _isSustainedPingCounted = false;
+        }
+    }
+
+    /// <summary>Whether the player has been a ghost for so long that it says nothing about an outage starting now.</summary>
+    public bool IsLastingGhost(long now) => IsGhost && now - GhostSince >= LastingGhostMs;
 
     private static bool IsHighPing(ConnectionGhostingConfiguration configuration, int ping) =>
         configuration.MaxPingMs > 0 && ping > configuration.MaxPingMs;
@@ -205,6 +261,7 @@ internal sealed class ConnectionGhostPolicy
         IsGhost = false;
         IsKicked = false;
         IsCounted = false;
+        IsExcused = false;
         IsWaitingForClearance = false;
         Cause = ConnectionGhostCause.None;
         GhostSince = 0;
@@ -213,6 +270,10 @@ internal sealed class ConnectionGhostPolicy
         _packetLossSince = -1;
         _lowRateSince = -1;
         _stableSince = -1;
+        _sustainedPingHighSince = -1;
+        _sustainedPingOkSince = -1;
+        _isPingSustained = false;
+        _isSustainedPingCounted = false;
     }
 
     /// <summary>

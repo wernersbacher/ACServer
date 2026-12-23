@@ -361,6 +361,95 @@ public class ConnectionGhostPolicyTests
         Assert.That(sim.Transitions, Does.Not.Contain(ConnectionGhostTransition.Kick));
     }
 
+    /// <summary>Evaluates every 100 ms with fresh position updates and the pings given for each time.</summary>
+    private static List<ConnectionGhostTransition> DrivePings(ConnectionGhostPolicy policy, ref long now, long durationMs,
+        Func<long, int> ping, Func<long, int> sustainedPing, bool sharedOutage = false)
+    {
+        var transitions = new List<ConnectionGhostTransition>();
+        long start = now;
+        for (; now - start < durationMs; now += 100)
+        {
+            var transition = policy.Evaluate(now, now, ping(now - start), float.PositiveInfinity, default, sharedOutage, sustainedPing(now - start));
+            if (transition != ConnectionGhostTransition.None) transitions.Add(transition);
+        }
+
+        return transitions;
+    }
+
+    [Test]
+    public void HighPingThatDoesNotLastGhostsButIsNotCounted()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        long now = 100_000;
+        var transitions = DrivePings(policy, ref now, 200_000, t => t % 10_000 < 5_000 ? 500 : 50, _ => 50);
+
+        Assert.That(transitions.Count(t => t == ConnectionGhostTransition.GhostStarted), Is.EqualTo(20));
+        Assert.That(transitions, Has.None.EqualTo(ConnectionGhostTransition.Kick));
+        Assert.That(policy.EventCount, Is.Zero);
+    }
+
+    [Test]
+    public void LastingHighPingIsCountedOnceDuringTheGhostPhase()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        long now = 100_000;
+        var transitions = DrivePings(policy, ref now, 60_000, _ => 500, t => t < 8_000 ? 50 : 500);
+
+        Assert.That(transitions, Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted, ConnectionGhostTransition.GhostCounted }));
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void PingJitterDuringOneLastingHighPingIsCountedOnce()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        long now = 100_000;
+        var transitions = DrivePings(policy, ref now, 200_000, t => t % 10_000 < 5_000 ? 500 : 300, _ => 400);
+
+        Assert.That(transitions.Count(t => t == ConnectionGhostTransition.GhostEnded), Is.GreaterThan(10));
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void SixthLastingHighPingDisconnects()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        long now = 100_000;
+        for (int i = 0; i < 5; i++)
+        {
+            var transitions = DrivePings(policy, ref now, 40_000, t => t < 20_000 ? 500 : 50, t => t is >= 8_000 and < 28_000 ? 500 : 50);
+            Assert.That(transitions, Has.None.EqualTo(ConnectionGhostTransition.Kick));
+        }
+
+        Assert.That(policy.EventCount, Is.EqualTo(5));
+        Assert.That(DrivePings(policy, ref now, 20_000, _ => 500, t => t < 8_000 ? 50 : 500),
+            Is.EqualTo(new[] { ConnectionGhostTransition.GhostStarted, ConnectionGhostTransition.Kick }));
+    }
+
+    [Test]
+    public void LastingHighPingOfASharedOutageIsNeverCounted()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        long now = 100_000;
+        DrivePings(policy, ref now, 5_000, _ => 500, _ => 50, sharedOutage: true);
+        DrivePings(policy, ref now, 60_000, _ => 500, _ => 500);
+
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.EventCount, Is.Zero);
+    }
+
+    [Test]
+    public void OnlyALongGhostPhaseIsLasting()
+    {
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration());
+        Assert.That(policy.IsLastingGhost(200_000), Is.False);
+
+        policy.Evaluate(100_000, 98_000, 50, float.PositiveInfinity);
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.IsLastingGhost(100_000 + ConnectionGhostPolicy.LastingGhostMs - 1), Is.False);
+        Assert.That(policy.IsLastingGhost(100_000 + ConnectionGhostPolicy.LastingGhostMs), Is.True);
+    }
+
     [Test]
     public void SessionChangeResetsEventCount()
     {

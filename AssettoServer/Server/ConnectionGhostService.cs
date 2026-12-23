@@ -45,7 +45,7 @@ public class ConnectionGhostService : IHostedService
     private const int CarReset = 2;
 
     /// <summary>Connection data of a car at the current evaluation.</summary>
-    private readonly record struct ConnectionSample(long LastPositionUpdateTime, int Ping, PositionUpdateLossStats LossStats);
+    private readonly record struct ConnectionSample(long LastPositionUpdateTime, int Ping, int SustainedPing, PositionUpdateLossStats LossStats);
 
     private readonly ConnectionGhostingConfiguration _configuration;
     private readonly ACServer _server;
@@ -64,6 +64,8 @@ public class ConnectionGhostService : IHostedService
     private ConnectionGhostProgress[] _progress = [];
     private float[] _deltasAtStart = [];
     private float[] _deltasScratch = [];
+    /// <summary>Overtakes of the running ghost phase up to its last car reset, which clears the deltas.</summary>
+    private int[] _overtakesBeforeReset = [];
     private readonly Dictionary<ulong, int> _eventsByGuid = new();
     private int _sessionChanged;
     // Not long.MinValue: now - long.MinValue overflows to a negative number, and the evaluation would never run.
@@ -126,6 +128,7 @@ public class ConnectionGhostService : IHostedService
         _progress = new ConnectionGhostProgress[count];
         _deltasAtStart = new float[count * count];
         _deltasScratch = new float[count];
+        _overtakesBeforeReset = new int[count];
 
         for (int i = 0; i < count; i++)
         {
@@ -199,6 +202,10 @@ public class ConnectionGhostService : IHostedService
             int announced = Interlocked.Exchange(ref _teleportAnnounced[i], 0);
             if (announced == 0) continue;
 
+            // The car is put back on track only later, it still is where it drove to
+            if (announced == CarReset && _policies[i].IsGhost)
+                _overtakesBeforeReset[i] += CountOvertakes(i);
+
             if ((announced & PitTeleport) != 0)
                 _progress[i].ExpectTeleport();
             else
@@ -236,8 +243,11 @@ public class ConnectionGhostService : IHostedService
             }
 
             int ping = car.RecentPing;
-            var sample = new ConnectionSample(car.LastPositionUpdateTime, ping, car.GetPositionUpdateLossStats(now));
+            var sample = new ConnectionSample(car.LastPositionUpdateTime, ping, car.Ping, car.GetPositionUpdateLossStats(now));
             _samples[i] = sample;
+            // One player who is a ghost all the time must not excuse every drop of the others
+            if (_policies[i].IsLastingGhost(now)) continue;
+
             _racingPlayers++;
             if (ConnectionGhostPolicy.IsImpaired(_configuration, now, sample.LastPositionUpdateTime, sample.Ping, sample.LossStats))
                 _impairedPlayers++;
@@ -279,9 +289,13 @@ public class ConnectionGhostService : IHostedService
         _progress[i].Update(status.Position, status.Velocity.Length(), sample.LastPositionUpdateTime);
 
         var transition = policy.Evaluate(now, sample.LastPositionUpdateTime, sample.Ping, NearestOtherCarDistance(i), sample.LossStats,
-            ConnectionGhostPolicy.IsSharedOutage(_racingPlayers, _impairedPlayers));
+            ConnectionGhostPolicy.IsSharedOutage(_racingPlayers, _impairedPlayers), sample.SustainedPing);
         switch (transition)
         {
+            case ConnectionGhostTransition.GhostCounted:
+            case ConnectionGhostTransition.Kick when policy.GhostSince != now:
+                CountGhost(i, client, transition == ConnectionGhostTransition.Kick);
+                break;
             case ConnectionGhostTransition.GhostStarted:
             case ConnectionGhostTransition.Kick:
                 StartGhost(i, client, now, transition == ConnectionGhostTransition.Kick, sample);
@@ -298,6 +312,7 @@ public class ConnectionGhostService : IHostedService
         var policy = _policies[i];
         _eventsByGuid[client.Guid] = policy.EventCount;
         _progress[i].Start();
+        _overtakesBeforeReset[i] = 0;
         FillTrackDeltas(i, _deltasAtStart.AsSpan(i * _cars.Length, _cars.Length));
 
         car.SetCollisionsDisabled(CollisionDisableReason.ConnectionGhost, true);
@@ -305,7 +320,7 @@ public class ConnectionGhostService : IHostedService
         car.Logger.Information("{ClientName} ({SessionId}) is a ghost because of {Cause} at {Time}, position {Position}, normalized position {NormalizedPosition:F4}, ping {Ping} ms, packet loss {LossPercent:F0} %, update rate {UpdateRatePercent:F0} %{LossStatsNote}, ghost event {EventCount}/{MaxEvents} this session",
             client.Name, car.SessionId, policy.Cause, now, car.Status.Position, car.Status.NormalizedPosition, sample.Ping,
             sample.LossStats.LossPercent, sample.LossStats.UpdateRatePercent, sample.LossStats.IsValid ? "" : " (window not filled yet)", policy.EventCount, MaxEventsText);
-        if (!policy.IsCounted)
+        if (policy.IsExcused)
         {
             car.Logger.Information("This ghost phase of {ClientName} ({SessionId}) is not counted: {ImpairedPlayers} of {RacingPlayers} players have a bad connection at the same time",
                 client.Name, car.SessionId, _impairedPlayers, _racingPlayers);
@@ -316,18 +331,46 @@ public class ConnectionGhostService : IHostedService
 
         if (kick)
         {
-            car.Logger.Warning("{ClientName} ({SessionId}) was a ghost {EventCount} times this session (limit {MaxEvents}), disconnecting",
-                client.Name, car.SessionId, policy.EventCount, _configuration.MaxGhostEventsPerSession);
-            _ = _entryCarManager.KickAsync(client, KickReason.Kicked,
-                $"connection too unstable: {policy.EventCount} connection drops this session (limit {_configuration.MaxGhostEventsPerSession})",
-                "You have been disconnected because your connection was too unstable to race safely against.",
-                $"{client.Name} has been disconnected because of an unstable connection.");
+            Kick(i, client);
             return;
         }
 
         client.SendChatMessage("Your connection is unstable, collisions are disabled for your car.");
         if (policy.IsCounted && policy.IsNextEventKick)
             client.SendChatMessage(NextEventKickMessage);
+    }
+
+    /// <summary>The running ghost phase was not counted when it started, and is now.</summary>
+    private void CountGhost(int i, ACTcpClient client, bool kick)
+    {
+        var policy = _policies[i];
+        _eventsByGuid[client.Guid] = policy.EventCount;
+        _cars[i].Logger.Information("The high ping of {ClientName} ({SessionId}) lasts, ghost event {EventCount}/{MaxEvents} this session",
+            client.Name, _cars[i].SessionId, policy.EventCount, MaxEventsText);
+
+        if (kick)
+            Kick(i, client);
+        else if (policy.IsNextEventKick)
+            client.SendChatMessage(NextEventKickMessage);
+    }
+
+    private void Kick(int i, ACTcpClient client)
+    {
+        var car = _cars[i];
+        var policy = _policies[i];
+        car.Logger.Warning("{ClientName} ({SessionId}) was a ghost {EventCount} times this session (limit {MaxEvents}), disconnecting",
+            client.Name, car.SessionId, policy.EventCount, _configuration.MaxGhostEventsPerSession);
+        _ = _entryCarManager.KickAsync(client, KickReason.Kicked,
+            $"connection too unstable: {policy.EventCount} connection drops this session (limit {_configuration.MaxGhostEventsPerSession})",
+            "You have been disconnected because your connection was too unstable to race safely against.",
+            $"{client.Name} has been disconnected because of an unstable connection.");
+    }
+
+    private int CountOvertakes(int i)
+    {
+        var deltas = _deltasScratch.AsSpan();
+        FillTrackDeltas(i, deltas);
+        return ConnectionGhostAnalysis.CountOvertakes(_deltasAtStart.AsSpan(i * _cars.Length, _cars.Length), deltas);
     }
 
     private void EndGhost(int i, ACTcpClient client, long now)
@@ -340,9 +383,7 @@ public class ConnectionGhostService : IHostedService
 
         car.SetCollisionsDisabled(CollisionDisableReason.ConnectionGhost, false);
 
-        var deltasAtEnd = _deltasScratch.AsSpan();
-        FillTrackDeltas(i, deltasAtEnd);
-        int overtakes = ConnectionGhostAnalysis.CountOvertakes(_deltasAtStart.AsSpan(i * _cars.Length, _cars.Length), deltasAtEnd);
+        int overtakes = _overtakesBeforeReset[i] + CountOvertakes(i);
         var progress = _progress[i];
         float traveled = progress.TraveledMeters;
         float expected = ConnectionGhostAnalysis.ExpectedMeters(progress.HighestSpeed, progress.DurationMs);
