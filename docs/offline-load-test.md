@@ -69,6 +69,17 @@ pwsh -NoProfile -File dev/offline-load-test.ps1 -Bots 6 -SendRateHz 30 -Ghost Pa
 
 For several runs in parallel build once, then start each with `-NoBuild` and its own `-BasePort` (it uses that port and the next three).
 
+## Offline mode
+
+`--offline` or the environment variable `ASSETTOSERVER_OFFLINE=1` starts a server for local tests that connects to nothing on the Internet. The variable is for a server that is started without arguments: ACPitwall hands its own environment on to AssettoServer, so setting it for ACPitwall is enough. `0`, `false` or empty leave offline mode off; any other value than `1` or `true` stops the start.
+
+- TCP, UDP, HTTP, RCON and the UDP plugin interface listen on `127.0.0.1` only, so nobody can join from another computer.
+- The IP geolocation lookup and the download of the track parameters are skipped.
+- The [Steward bridge](acpitwall-bridge.md) works as usual if ACPitwall passes its address. It is the only connection the server opens, and as always it refuses every address but loopback.
+- The configuration must not ask for Internet services, otherwise the server refuses to start (exit code 78): `REGISTER_TO_LOBBY=0`, `UseSteamAuth: false`, no Loki sink, no explicitly enabled UPnP, a loopback UDP plugin destination and no other plugins than `AutoModerationPlugin`, `ReplayPlugin` and `ScheduledWeatherPlugin`. `--plugins-from-workdir` is not allowed.
+
+The log shows a warning that starts with `OFFLINE MODE` at every such start. Builds up to v1.11.0 do not know the variable and start online, so a test should check for that line.
+
 ## Loopback fixture
 
 Run this from the checkout in PowerShell 7 with the repository's .NET SDK and NuGet packages already installed locally.
@@ -78,8 +89,6 @@ pwsh -NoProfile -File dev/offline-load-test.ps1
 ```
 
 The runner builds from the local NuGet cache, starts AssettoServer in a temporary directory, runs one driver for 300 seconds at 18 Hz, and stops its server process. It prints the directory containing the configuration and server logs. `-DurationSeconds 10` runs a short smoke test. `-Bots 3` runs a three-driver probe. The ports used are TCP/UDP 19600, HTTP 19601, and UDP plugin 19602–19603, all on `127.0.0.1`. The fixture's car and track files are synthetic and exercise server-side checksum validation with no Assetto Corsa installation.
-
-`--offline` binds the server to IPv4 loopback, skips the IP geolocation lookup and remote track-parameter download, and disables the Steward HTTP bridge. An offline config must use `REGISTER_TO_LOBBY=0`, `UseSteamAuth: false`, an empty plugin list, no Loki sink, and no explicitly enabled UPnP. A configured UDP plugin destination must also be on loopback.
 
 The bot discovers the local TCP and UDP ports via `/INFO` and uses the server's advertised send rate. It checksums the fixture files, joins with protocol 202, negotiates the CSP custom position update path, answers the CSP handshake with version 4293 where requested, and responds to pings. The single-driver run also verifies the stationary test position independently on the UDP plugin feed used by a live map. An early disconnect or a missing observed position fails the corresponding run.
 

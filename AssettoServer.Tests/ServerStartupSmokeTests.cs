@@ -1,10 +1,16 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Tracing;
 using System.Net;
+using System.Net.Http;
 using AssettoServer.Server;
 using AssettoServer.Server.Configuration;
 using AssettoServer.Server.Configuration.Extra;
+using AssettoServer.Server.GeoParams;
+using AssettoServer.Server.TrackParams;
 using AssettoServer.Server.UserGroup;
 using AssettoServer.Shared.Model;
 using Autofac;
+using Autofac.Builder;
 using FluentValidation;
 using Microsoft.Extensions.Hosting;
 
@@ -130,6 +136,169 @@ public class ServerStartupSmokeTests
         var error = Assert.Throws<ConfigurationException>(() => Load(Path.Join(cfg, "server_cfg.ini"), offline: true));
 
         Assert.That(error!.Message, Does.Contain(setting));
+    }
+
+    [Test]
+    public void OfflineConfigurationAllowsPluginsWithoutConnections()
+    {
+        var cfg = WriteMinimalConfiguration();
+        File.AppendAllText(Path.Join(cfg, "extra_cfg.yml"),
+            "\nUseSteamAuth: false\nEnablePlugins: [AutoModerationPlugin, ReplayPlugin, ScheduledWeatherPlugin]\n");
+
+        Assert.That(Load(Path.Join(cfg, "server_cfg.ini"), offline: true).Offline, Is.True);
+    }
+
+    [TestCase("LiveWeatherPlugin")]
+    [TestCase("DiscordAuditPlugin")]
+    [TestCase("ReplayPlugin, ReportPlugin")]
+    public void OfflineConfigurationRejectsPluginsWithConnections(string plugins)
+    {
+        var cfg = WriteMinimalConfiguration();
+        File.AppendAllText(Path.Join(cfg, "extra_cfg.yml"), $"\nUseSteamAuth: false\nEnablePlugins: [{plugins}]\n");
+
+        Assert.That(() => Load(Path.Join(cfg, "server_cfg.ini"), offline: true),
+            Throws.TypeOf<ConfigurationException>().With.Message.Contains("EnablePlugins"));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void StewardBridgeIsAvailableWithALoopbackAddress(bool offline)
+    {
+        using var environment = new StewardEnvironment("http://127.0.0.1:8082/finish");
+
+        Assert.That(BridgeIsEnabled(offline), Is.True);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void StewardBridgeIsOffWithoutAnAddress(bool offline)
+    {
+        using var environment = new StewardEnvironment(null);
+
+        Assert.That(BridgeIsEnabled(offline), Is.False);
+    }
+
+    [TestCase(true, "http://192.0.2.1:8082/finish")]
+    [TestCase(true, "http://acpitwall.test:8082/finish")]
+    [TestCase(false, "http://192.0.2.1:8082/finish")]
+    public void StewardBridgeRefusesAnOutsideAddress(bool offline, string address)
+    {
+        using var environment = new StewardEnvironment(address);
+
+        Assert.That(() => BridgeIsEnabled(offline),
+            Throws.TypeOf<ConfigurationException>().With.Message.Contains("ACPITWALL_STEWARD_URL"));
+    }
+
+    [Test]
+    public async Task OfflineServerAsksForNoGeolocationOrTrackParameters()
+    {
+        var config = LoadLocal(offline: true);
+        var provider = new CountingGeoParamsProvider();
+        using var listener = new ConnectionListener();
+
+        await new GeoParamsManager(provider, config).StartingAsync(CancellationToken.None);
+        await new IniTrackParamsProvider(config).InitializeAsync();
+
+        Assert.That(provider.Calls, Is.Zero);
+        Assert.That(listener.Connections, Is.Empty);
+        Assert.That(File.Exists(Path.Join("cfg", "data_track_params.ini")), Is.False);
+
+        // the listener does see requests
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        Assert.That(async () => await http.GetAsync("http://127.0.0.1:1/"), Throws.InstanceOf<HttpRequestException>());
+        Assert.That(listener.Connections, Has.Some.StartsWith("RequestStart"));
+    }
+
+    [Test]
+    public async Task OnlineServerStillAsksForItsGeolocation()
+    {
+        var config = LoadLocal(offline: false);
+        var provider = new CountingGeoParamsProvider();
+
+        await new GeoParamsManager(provider, config).StartingAsync(CancellationToken.None);
+
+        Assert.That(provider.Calls, Is.EqualTo(1));
+        Assert.That(config.ListenAddress, Is.EqualTo(IPAddress.Any));
+    }
+
+    [TestCase(null, false)]
+    [TestCase("", false)]
+    [TestCase("0", false)]
+    [TestCase("false", false)]
+    [TestCase("1", true)]
+    [TestCase("True", true)]
+    public void OfflineEnvironmentVariable(string? value, bool offline)
+    {
+        Assert.That(OfflineMode.Parse(value), Is.EqualTo(offline));
+    }
+
+    [Test]
+    public void UnclearOfflineEnvironmentVariableIsRefused()
+    {
+        Assert.That(() => OfflineMode.Parse("yes"), Throws.TypeOf<ConfigurationException>());
+    }
+
+    private ACServerConfiguration LoadLocal(bool offline)
+    {
+        var cfg = WriteMinimalConfiguration();
+        File.AppendAllText(Path.Join(cfg, "extra_cfg.yml"), "\nUseSteamAuth: false\n");
+        return Load(Path.Join(cfg, "server_cfg.ini"), offline);
+    }
+
+    /// <summary>What Startup registers as the bridge of the server.</summary>
+    private bool BridgeIsEnabled(bool offline)
+    {
+        var builder = new ContainerBuilder();
+        new Startup(LoadLocal(offline)).ConfigureContainer(builder);
+        // Without the auto-activated services, which need the content of the track
+        using var container = builder.Build(ContainerBuildOptions.IgnoreStartableComponents);
+        return container.Resolve<StewardAdjudicationBridge>().IsEnabled;
+    }
+
+    /// <summary>The variables ACPitwall starts the server with, until disposal.</summary>
+    private sealed class StewardEnvironment : IDisposable
+    {
+        private static readonly string[] Names = ["ACPITWALL_STEWARD_URL", "ACPITWALL_STEWARD_TOKEN", "ACPITWALL_STEWARD_PROTOCOL"];
+        private readonly string?[] _previous = Names.Select(Environment.GetEnvironmentVariable).ToArray();
+
+        public StewardEnvironment(string? address) => Set(address == null ? [null, null, null] : [address, "test-token", "2"]);
+
+        public void Dispose() => Set(_previous);
+
+        private static void Set(string?[] values)
+        {
+            for (var i = 0; i < Names.Length; i++)
+                Environment.SetEnvironmentVariable(Names[i], values[i]);
+        }
+    }
+
+    private sealed class CountingGeoParamsProvider : IGeoParamsProvider
+    {
+        public int Calls { get; private set; }
+
+        public Task<GeoParams?> GetAsync()
+        {
+            Calls++;
+            return Task.FromResult<GeoParams?>(null);
+        }
+    }
+
+    /// <summary>Records every HTTP request, name lookup and TCP connection .NET starts in this process.</summary>
+    private sealed class ConnectionListener : EventListener
+    {
+        public ConcurrentQueue<string> Connections { get; } = new();
+
+        protected override void OnEventSourceCreated(EventSource source)
+        {
+            if (source.Name is "System.Net.Http" or "System.Net.NameResolution" or "System.Net.Sockets")
+                EnableEvents(source, EventLevel.Informational);
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs e)
+        {
+            if (e.EventName is "RequestStart" or "ResolutionStart" or "ConnectStart")
+                Connections.Enqueue($"{e.EventName} {string.Join(' ', e.Payload ?? [])}");
+        }
     }
 
     [Test]

@@ -11,7 +11,7 @@ A custom game server for Assetto Corsa, built for freeroam and racing events. Th
 - Opt-in batched car updates in the UDP plugin protocol
 - Connection ghosting
 - `AssettoServer.LoadTest`, a load-test tool (see [docs/offline-load-test.md](docs/offline-load-test.md))
-- `--offline` start option
+- Offline mode for local tests (`--offline` or `ASSETTOSERVER_OFFLINE=1`, see [docs/offline-load-test.md](docs/offline-load-test.md#offline-mode))
 
 ## Versions
 

@@ -22,6 +22,8 @@ AssettoServer refuses to start (exit code 78) if the URL is not an HTTP loopback
 
 AssettoServer opens every connection and listens on nothing for the bridge. The command channel is a long poll to ACPitwall's listener instead of a route on AssettoServer's own HTTP server, because that server listens on `HTTP_PORT` on all interfaces for the players: a command route there would be reachable from the internet and would need its own loopback check and authentication. This way the attack surface is the one protocol 1 already had: a loopback listener on ACPitwall's side, opened for one run, that refuses every request without the run's token. A command can only reach AssettoServer as the answer to a request AssettoServer sent, with the token it was given, to the loopback address it was given.
 
+In offline mode (`--offline` or `ASSETTOSERVER_OFFLINE=1`, see [offline-load-test.md](offline-load-test.md#offline-mode)) the bridge works the same, with the same checks. It is then the only connection AssettoServer opens.
+
 Every request carries `Authorization: Bearer <token>` and `X-ACPitwall-Steward-Protocol: 2`. ACPitwall answers a wrong token with 401 and another protocol with 409 (`{"error":"steward protocol mismatch","protocol":2}`).
 
 ## Command channel

@@ -59,9 +59,8 @@ public class Startup
     {
         builder.RegisterInstance(_configuration);
         builder.RegisterInstance(_loader);
-        var stewardship = _configuration.Offline
-            ? new StewardAdjudicationBridge(null, null, null)
-            : StewardAdjudicationBridge.FromEnvironment();
+        // Also in offline mode: the bridge refuses every address but loopback
+        var stewardship = StewardAdjudicationBridge.FromEnvironment();
         builder.RegisterInstance(stewardship);
         
         // Services are started sequentially, some services depend on others so order is important

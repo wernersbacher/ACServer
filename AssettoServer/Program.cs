@@ -93,7 +93,7 @@ public static class Program
         var loadPluginsFromWorkdirOption = new Option<bool>("--plugins-from-workdir") { Description = "Additionally load plugins from working directory" };
         var useVerboseLoggingOption = new Option<bool>("--verbose") { Description = "Change log level to verbose" };
         var useRandomPresetOption = new Option<bool>("--use-random-preset", "-r") { Description = "Use a random available configuration preset" };
-        var offlineOption = new Option<bool>("--offline") { Description = "Run a local test server on IPv4 loopback without Internet services" };
+        var offlineOption = new Option<bool>("--offline") { Description = $"Run a local test server on IPv4 loopback without Internet services (also {OfflineMode.EnvironmentVariable}=1). The Steward bridge stays available" };
 
         var rootCommand = new RootCommand("Custom Assetto Corsa server with focus on freeroam");
         rootCommand.Options.Add(presetOption);
@@ -215,10 +215,17 @@ public static class Program
 
         try
         {
-            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides, offline);
+            var config = new ACServerConfiguration(preset, ConfigurationLocations, _loadPluginsFromWorkdir, portOverrides,
+                offline || OfflineMode.FromEnvironment());
 
             Logging.CreateLogger(IsContentManager, preset, useVerboseLogging, config.Extra.RedactIpAddresses, config.Extra.LokiSettings);
             Log.Debug("Configuration loaded in {ElapsedMs:0} ms", Stopwatch.GetElapsedTime(ServerStartTimestamp).TotalMilliseconds);
+
+            if (config.Offline)
+            {
+                Log.Warning("OFFLINE MODE ({Source}): the server listens on loopback only, is not in the lobby and uses no Internet services. Players on other computers cannot join",
+                    offline ? "--offline" : OfflineMode.EnvironmentVariable);
+            }
 
             if (!string.IsNullOrEmpty(preset))
             {

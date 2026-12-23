@@ -3,6 +3,12 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- `--offline` keeps the Steward bridge to ACPitwall, which only ever connects to loopback. Before, offline mode switched it off.
+- The environment variable `ASSETTOSERVER_OFFLINE=1` starts the server in offline mode without a command line argument, for a server started by ACPitwall. The log says at the start that the server is offline.
+- Offline mode allows `AutoModerationPlugin`, `ReplayPlugin` and `ScheduledWeatherPlugin`, which open no connections. All other plugins are still refused.
+
 ## v1.11.0 (2026-12-23)
 
 - AI traffic has its own rate, `AiParams.UpdateRateHz` (default 30), independent of `CLIENT_SEND_INTERVAL_HZ` and limited by the server tick rate. Before, every tick moved and sent all AI cars again, so a fast `ServerTickRateHz` multiplied the CPU time and bandwidth of the traffic. With a tick rate above 30 Hz, traffic now runs at 30 Hz unless configured otherwise.

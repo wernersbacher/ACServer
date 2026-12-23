@@ -106,8 +106,8 @@ public partial class ACServerConfiguration
         if (Server.RegisterToLobby || Extra.UseSteamAuth || Extra.EnableUPnP == true || Extra.LokiSettings != null)
             throw new ConfigurationException("Offline mode requires REGISTER_TO_LOBBY=0, UseSteamAuth: false, UPnP off and no LokiSettings.");
 
-        if (Extra.EnablePlugins is { Count: > 0 } || LoadPluginsFromWorkdir)
-            throw new ConfigurationException("Offline mode requires an empty EnablePlugins list and no --plugins-from-workdir.");
+        if (LoadPluginsFromWorkdir || Extra.EnablePlugins?.Exists(plugin => !OfflineMode.LocalPlugins.Contains(plugin)) == true)
+            throw new ConfigurationException($"Offline mode allows only these plugins in EnablePlugins: {string.Join(", ", OfflineMode.LocalPlugins)}. --plugins-from-workdir is not allowed.");
     }
 
     private ServerConfiguration LoadServerConfiguration(string path, PortOverrides? portOverrides)
