@@ -6,6 +6,7 @@ the upstream commit it is based on.
 ## Unreleased
 
 - A failed request to the Kunos lobby is logged as one line with the reason instead of a stack trace (details at debug level). It stays a warning; only from the third failed lobby update in a row on is it an error. Lobby requests time out after 15 seconds (before 100); timeouts count as failures and use the second lobby server too.
+- YamlDotNet 18.1.2 fixes a known vulnerability (GHSA-r5w3-c3gf-w53h: a crafted YAML file could crash the process).
 
 ## v1.10.2 (2026-12-22)
 

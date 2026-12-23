@@ -44,7 +44,7 @@
     <PackageVersion Include="SunCalcNet" Version="3.2.0" />
     <PackageVersion Include="System.CommandLine" Version="2.0.14" />
     <PackageVersion Include="System.IO.Hashing" Version="11.0.0" />
-    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
