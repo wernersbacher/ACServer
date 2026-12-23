@@ -358,18 +358,21 @@ public class ReplaySaveTests
     }
 
     // frames are recorded per tick of the server, so its rate decides about the interval, not that of the clients
-    [Test]
-    public async Task TheIntervalIsThatOfTheServerTicks()
+    [TestCase(80, 2, 25)]
+    [TestCase(120, 4, 1000 * 4 / 120.0)] // 30 Hz send rate
+    [TestCase(120, 7, 1000 * 7 / 120.0)] // 18 Hz send rate
+    public async Task TheIntervalIsThatOfTheServerTicks(int tickRateHz, int divisor, double intervalMs)
     {
-        var rig = await CreateRigAsync(c => c.RefreshRateDivisor = 2, "Network:\n  ServerTickRateHz: 80\n");
+        var rig = await CreateRigAsync(c => c.RefreshRateDivisor = divisor, $"Network:\n  ServerTickRateHz: {tickRateHz}\n");
         Feed(rig, 20);
         var path = Path.Join(_directory, "out", "replay_rate.acreplay");
 
         await rig.Service.SaveReplayAsync(5_000, 15_000, 0, path);
 
         var replay = ReadKunos(ReadSingleEntry(path + ".zip"));
-        Assert.That(replay.IntervalMs, Is.EqualTo(25));
-        Assert.That(replay.RecordedFrames, Is.EqualTo(400u));
+        Assert.That(replay.IntervalMs, Is.EqualTo(intervalMs).Within(0.001));
+        // the replay is as long as the requested 10 s window
+        Assert.That(replay.RecordedFrames * replay.IntervalMs, Is.EqualTo(10_000).Within(intervalMs));
     }
 
     [Test]

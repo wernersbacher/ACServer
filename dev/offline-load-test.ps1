@@ -4,6 +4,8 @@ param(
     [ValidateRange(1, 40)][int]$Bots = 1,
     [ValidateSet('', 'Timeout', 'PacketLoss', 'LowRate', 'HighPing', 'BelowLimits', 'Clearance', 'Kick', 'ServerOutage')][string]$Ghost = '',
     [ValidateRange(10, 60)][int]$SendRateHz = 18,
+    # 0 = same as the send rate
+    [ValidateRange(0, 120)][int]$ServerTickRateHz = 0,
     # This port and the next three are used, so that several runs can go in parallel
     [ValidateRange(1024, 65532)][int]$BasePort = 19600,
     # Use the existing build output (parallel runs must not build at the same time)
@@ -66,6 +68,9 @@ EnableLegacyPluginInterface: true
 IgnoreConfigurationErrors:
   MissingTrackParams: true
 '@ | Set-Content -LiteralPath (Join-Path $cfg 'extra_cfg.yml')
+if ($ServerTickRateHz -gt 0) {
+    "Network:`n  ServerTickRateHz: $ServerTickRateHz" | Add-Content -LiteralPath (Join-Path $cfg 'extra_cfg.yml')
+}
 
 # Exercise real checksum validation with synthetic local files.
 "`n[SURFACE_0]`nKEY=ROAD" | Set-Content -LiteralPath (Join-Path $track 'surfaces.ini')

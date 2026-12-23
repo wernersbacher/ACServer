@@ -32,6 +32,8 @@ Measured on Linux (loopback, 2 cores for server and drivers together, stationary
 
 | drivers | `CLIENT_SEND_INTERVAL_HZ` | `ServerTickRateHz` | median | 95 % | arrived | server CPU (of one core) |
 | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 18 | 18 (default) | 27.6 ms | 52.4 ms | 96.9 % | 1 to 3 % |
+| 16 | 18 | 120 | 4.5 ms | 8.2 ms | 99.9 % | 5 % |
 | 40 | 30 | 30 (default) | 17.1 ms | 31.9 ms | 96 % | 10 % |
 | 40 | 30 | 60 | 8.8 ms | 16.4 ms | 99.6 % | 11 % |
 | 40 | 30 | 120 | 4.5 ms | 8.2 ms | 99.8 % | 6 % |
@@ -41,6 +43,10 @@ Measured on Linux (loopback, 2 cores for server and drivers together, stationary
 | 63 | 30 | 120 | 4.7 ms | 8.3 ms | 99.4 % | 9 to 10 % |
 
 The CPU values vary by several percentage points between runs (the first run of a container is the highest), so they show that the tick rate hardly matters, not an order.
+
+The default Windows timer is coarser: with 16 drivers at 30 Hz the median falls from 16.2 to 3.5 ms with a tick rate of 120 Hz, but the 95 % value only to 16.2 ms. `dev/offline-load-test.ps1 -ServerTickRateHz 120` runs the test with that rate.
+
+AI traffic keeps the send rate: 8 drivers and 10 AI slots at 18 Hz moved 1.33 MB in 8 s at a tick rate of 18 Hz and 1.38 MB at 120 Hz (v1.10.3: 5.08 MB).
 
 ## Ghost scenarios
 
