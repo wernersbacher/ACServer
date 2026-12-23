@@ -24,6 +24,24 @@ For running the server's real AI traffic on such a map, including where the `fas
 
 Servers can require a Steward client app (`ACPW-STEWARD` handshake). The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: the server shuts a driver out for the rest of the session after three missing-app kicks.
 
+## Forwarding latency
+
+With at least 2 drivers the run ends with the time from sending a position update to its arrival at the other drivers (median, 95 % and 99 %) and the share that arrived. All drivers run in one process and share a clock. The server forwards updates at its next tick, so most of the time is the wait for that tick; when two updates of a car arrive within one tick, only the newer one is forwarded, which lowers the share. In Freeroam mode the share is low by design, since distant cars are sent less often.
+
+Measured on Linux (loopback, 2 cores for server and drivers together, stationary cars):
+
+| drivers | `CLIENT_SEND_INTERVAL_HZ` | `ServerTickRateHz` | median | 95 % | arrived | server CPU (of one core) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 40 | 30 | 30 (default) | 17.1 ms | 31.9 ms | 96 % | 10 % |
+| 40 | 30 | 60 | 8.8 ms | 16.4 ms | 99.6 % | 11 % |
+| 40 | 30 | 120 | 4.5 ms | 8.2 ms | 99.8 % | 6 % |
+| 40 | 60 | 60 | 8.2 ms | 15.9 ms | 93 to 95 % | 7 to 8 % |
+| 40 | 60 | 120 | 4.7 ms | 8.4 ms | 99.3 % | 7 % |
+| 63 | 30 | 30 | 17.1 ms | 31.9 ms | 97 % | 7 % |
+| 63 | 30 | 120 | 4.7 ms | 8.3 ms | 99.4 % | 9 to 10 % |
+
+The CPU values vary by several percentage points between runs (the first run of a container is the highest), so they show that the tick rate hardly matters, not an order.
+
 ## Ghost scenarios
 
 `--ghost <scenario>` gives the first driver a connection problem 5 s after the start; the others stay healthy and record the `AS_CollisionUpdate` events they receive. The run fails when a driver sees the switches at another time than expected. The expectations hold for the default `ConnectionGhosting` settings and need a minimum CSP version of 0.2.8. Each scenario has a fixed duration (18 to 53 s), so `--duration` is not allowed; at least 2 drivers are needed.

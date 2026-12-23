@@ -54,6 +54,7 @@ internal static class LoadTestRun
         var content = new LocalContent(options.ContentRoot);
         var drivers = new List<BotClient>(options.Bots);
         var collisions = new CollisionLog();
+        var latency = new ForwardLatency();
         try
         {
             TrackLap? lap = null;
@@ -61,7 +62,7 @@ internal static class LoadTestRun
             SpawnPose[]? spawns = null;
             for (int i = 0; i < cars.Length; i++)
             {
-                var driver = new BotClient(i + 1, collisions, options.Ghost?.Affects(i + 1) == true ? options.Ghost : null);
+                var driver = new BotClient(i + 1, collisions, latency, options.Ghost?.Affects(i + 1) == true ? options.Ghost : null);
                 drivers.Add(driver);
                 await driver.ConnectAsync(options.Http.Address, tcpPort, udpPort, cars[i], content,
                     options.Password, features, options.UdpPort == null, stop.Token);
@@ -105,6 +106,7 @@ internal static class LoadTestRun
             collisions.Start();
             await Task.WhenAll(drivers.Select(driver => DriveAsync(driver, options, observer, stop)));
 
+            latency.Print(drivers.Count - 1);
             collisions.Print();
             if (options.Ghost is { } scenario)
             {

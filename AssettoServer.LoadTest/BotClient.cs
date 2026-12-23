@@ -12,7 +12,7 @@ using AssettoServer.Shared.Network.Packets.Shared;
 
 namespace AssettoServer.LoadTest;
 
-internal sealed class BotClient(int number, CollisionLog collisions, GhostScenario? fault) : IDisposable
+internal sealed class BotClient(int number, CollisionLog collisions, ForwardLatency latency, GhostScenario? fault) : IDisposable
 {
     internal const uint CspVersion = 4293;
     // Hashes of the online event structures AS_CollisionUpdate and AS_LuaReady, logged by a debug build of the server
@@ -271,6 +271,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, GhostScenar
         _sequenceId++;
         if (fate == PositionFate.Lose) return;
 
+        latency.Sent(SessionId, position.PakSequenceId);
         await SendUdpAsync(socket, buffer, position, token);
         _positionsSent++;
     }
@@ -487,6 +488,8 @@ internal sealed class BotClient(int number, CollisionLog collisions, GhostScenar
                      || (length >= 3 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.CustomUpdate))
             {
                 _peerPositionPackets++;
+                if (id == ACServerProtocol.Extended)
+                    latency.Received(receiveBuffer.AsSpan(0, length));
             }
             else if (length >= 2 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.WeatherUpdate)
             {
