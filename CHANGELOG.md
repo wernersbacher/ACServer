@@ -3,6 +3,10 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- A failed request to the Kunos lobby is logged as one line with the reason instead of a stack trace (details at debug level). It stays a warning; only from the third failed lobby update in a row on is it an error. Lobby requests time out after 15 seconds (before 100); timeouts count as failures and use the second lobby server too.
+
 ## v1.10.2 (2026-12-22)
 
 - Cars drive evenly in saved replays: `ReplayPlugin` places every car where it was at the time of the frame, calculated from the timestamps of its position updates, instead of repeating the last position while a packet is late and then jumping. All cars are shown at the same server time.

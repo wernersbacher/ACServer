@@ -14,6 +14,9 @@ namespace AssettoServer.Server;
 
 public class KunosLobbyRegistration : BackgroundService
 {
+    private static readonly TimeSpan SecondServerDelay = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+
     private readonly ACServerConfiguration _configuration;
     private readonly SessionManager _sessionManager;
     private readonly EntryCarManager _entryCarManager;
@@ -36,7 +39,10 @@ public class KunosLobbyRegistration : BackgroundService
         {
             await RegisterToLobbyWithRetryAsync(stoppingToken);
         }
-        catch (TaskCanceledException) { }
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
         catch (KunosLobbyException ex) when (ex.Message == "ERROR,INVALID SERVER,CHECK YOUR PORT FORWARDING SETTINGS")
         {
             PrintPortForwardingHelp();
@@ -44,9 +50,15 @@ public class KunosLobbyRegistration : BackgroundService
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Error during Kunos lobby registration");
-            return;
+            Log.Error("Lobby registration failed: {Reason}. The server keeps running, but is missing from the public server list", LobbyFailures.Describe(ex));
+            Log.Debug(ex, "Details of the failed lobby registration");
+
+            // After a timeout the updates go on: the lobby asks for a new registration once it answers again
+            if (ex is not OperationCanceledException)
+                return;
         }
+
+        var monitor = new LobbyUpdateMonitor(Log.Logger);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -56,13 +68,15 @@ public class KunosLobbyRegistration : BackgroundService
                 await Policy
                     .Handle<KunosLobbyException>()
                     .Or<HttpRequestException>()
+                    .Or<OperationCanceledException>(_ => !stoppingToken.IsCancellationRequested)
                     .WaitAndRetryAsync(3, attempt => TimeSpan.FromSeconds(attempt * 10))
                     .ExecuteAsync(PingLobbyWithRetryAsync, stoppingToken);
+                monitor.Succeeded();
             }
-            catch (TaskCanceledException) { }
+            catch (Exception) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception ex)
             {
-                Log.Error(ex, "Error during Kunos lobby update");
+                monitor.Failed(ex);
             }
         }
     }
@@ -86,16 +100,9 @@ public class KunosLobbyRegistration : BackgroundService
 
     private async Task RegisterToLobbyWithRetryAsync(CancellationToken token)
     {
-        try
-        {
-            await RegisterToLobbyAsync("http://93.57.10.21/lobby.ashx/register", token);
-        }
-        catch (HttpRequestException ex)
-        {
-            Log.Warning(ex, "Exception querying first lobby server, trying second server in 10 seconds...");
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
-            await RegisterToLobbyAsync("http://lobby.assettocorsa.net/lobby.ashx/register", token);
-        }
+        await LobbyFailures.WithFallbackAsync(RegisterToLobbyAsync,
+            "http://93.57.10.21/lobby.ashx/register", "http://lobby.assettocorsa.net/lobby.ashx/register",
+            SecondServerDelay, Log.Logger, token);
     }
 
     private async Task RegisterToLobbyAsync(string url, CancellationToken token)
@@ -140,11 +147,7 @@ public class KunosLobbyRegistration : BackgroundService
         builder.Query = queryParams.ToString();
 
         Log.Information("Registering server to lobby...");
-        HttpResponseMessage response = await _httpClient.GetAsync(builder.ToString(), token);
-        
-        response.EnsureSuccessStatusCode();
-        
-        string body = await response.Content.ReadAsStringAsync(token);
+        string body = await LobbyFailures.GetBodyAsync(_httpClient, builder.ToString(), RequestTimeout, token);
 
         if (!body.StartsWith("OK"))
         {
@@ -156,16 +159,9 @@ public class KunosLobbyRegistration : BackgroundService
 
     private async Task PingLobbyWithRetryAsync(CancellationToken token)
     {
-        try
-        {
-            await PingLobbyAsync("http://93.57.10.21/lobby.ashx/ping", token);
-        }
-        catch (HttpRequestException ex)
-        {
-            Log.Warning(ex, "Exception querying first lobby server, trying second server in 10 seconds...");
-            await Task.Delay(TimeSpan.FromSeconds(10), token);
-            await PingLobbyAsync("http://lobby.assettocorsa.net/lobby.ashx/ping", token);
-        }
+        await LobbyFailures.WithFallbackAsync(PingLobbyAsync,
+            "http://93.57.10.21/lobby.ashx/ping", "http://lobby.assettocorsa.net/lobby.ashx/ping",
+            SecondServerDelay, Log.Logger, token);
     }
 
     private async Task PingLobbyAsync(string url, CancellationToken token)
@@ -182,11 +178,7 @@ public class KunosLobbyRegistration : BackgroundService
         queryParams["pickup"] = "1";
         builder.Query = queryParams.ToString();
         
-        HttpResponseMessage response = await _httpClient.GetAsync(builder.ToString(), token);
-
-        response.EnsureSuccessStatusCode();
-        
-        string body = await response.Content.ReadAsStringAsync(token);
+        string body = await LobbyFailures.GetBodyAsync(_httpClient, builder.ToString(), RequestTimeout, token);
 
         if (!body.StartsWith("OK"))
         {
