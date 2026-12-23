@@ -72,6 +72,7 @@ public class ACServerConfigurationValidator : AbstractValidator<ACServerConfigur
                     .WithMessage("HourlyTrafficDensity must have exactly 24 entries");
                 aiParams.RuleFor(ai => ai.CarSpecificOverrides).NotNull();
                 aiParams.RuleFor(ai => ai.AiBehaviorUpdateIntervalHz).GreaterThan(0);
+                aiParams.RuleFor(ai => ai.UpdateRateHz).InclusiveBetween(1, 120);
                 aiParams.RuleFor(ai => ai.SpawnTimeAheadSeconds).InclusiveBetween(1, 120);
                 aiParams.RuleFor(ai => ai.MinSpeedSpawnDistanceMeters).GreaterThan(0);
                 aiParams.RuleFor(ai => ai.MaxSpeedSpawnDistanceMeters).GreaterThanOrEqualTo(ai => ai.MinSpeedSpawnDistanceMeters)

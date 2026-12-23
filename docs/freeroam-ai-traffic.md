@@ -170,8 +170,11 @@ adjacent-lane detection finds the opposite lanes (it looks within 2.0 m;
 
 ## Cost
 
-- AI adds one position update per AI slot per player at `CLIENT_SEND_INTERVAL_HZ`, also with a higher `ServerTickRateHz` (the viewer's
-  nearest state of that slot); the freeroam network bubble drops far cars to
+- AI adds one position update per AI slot per player (the viewer's nearest state
+  of that slot) at `AiParams.UpdateRateHz` (default 30), whatever
+  `CLIENT_SEND_INTERVAL_HZ` is. The rate cannot exceed the server tick rate
+  (`ServerTickRateHz`, empty = `CLIENT_SEND_INTERVAL_HZ`). With a faster tick
+  rate the AI slots are spread evenly over the ticks; the freeroam network bubble drops far cars to
   `OutsideNetworkBubbleRefreshRateHz` (4 Hz).
 - Spawn (2 Hz) and obstacle detection (10 Hz) are O(players × AI states). Start
   with 10–20 AI slots and `MaxAiTargetCount` 40–80, watch

@@ -16,12 +16,10 @@ public class AiUpdater
     
     private void OnUpdate(object sender, EventArgs args)
     {
-        if (!_server.IsAiUpdateDue) return;
-
         for (var i = 0; i < _entryCarManager.EntryCars.Length; i++)
         {
             var entryCar = _entryCarManager.EntryCars[i];
-            if (entryCar.AiControlled)
+            if (entryCar.AiControlled && _server.IsAiUpdateDue(i))
             {
                 entryCar.AiUpdate();
             }

@@ -32,11 +32,14 @@ public class ACServer : BackgroundLifecycleService
     /// </summary>
     public event EventHandler<ACServer, EventArgs>? Update;
 
+    private RateDivider? _aiRate;
+    private int[] _aiItems = [];
+
     /// <summary>
-    /// Whether AI traffic is updated and sent on the current tick. AI runs at the client send rate, also with a faster server tick rate.
-    /// Only valid during <see cref="Update"/>.
+    /// Whether the AI cars of an entry list slot are updated and sent on the current tick. They run at <see cref="Configuration.Extra.AiParams.UpdateRateHz"/>,
+    /// each slot on its own ticks. Only valid during <see cref="Update"/>.
     /// </summary>
-    internal bool IsAiUpdateDue { get; private set; }
+    internal bool IsAiUpdateDue(int slot) => _aiRate == null || _aiRate.IsDue(_aiItems[slot]);
 
     public ACServer(
         ACServerConfiguration configuration,
@@ -157,7 +160,10 @@ public class ACServer : BackgroundLifecycleService
         int failedUpdateLoops = 0;
         int tickRateHz = TickScheduler.GetEffectiveRateHz(_configuration.Extra.Network.ServerTickRateHz, _configuration.Server.RefreshRateHz);
         var tickScheduler = TickScheduler.Create(tickRateHz);
-        var aiRate = new RateDivider(tickRateHz, _configuration.Server.RefreshRateHz);
+        // AI slots are numbered on their own: every fourth slot being AI would put all of them on the same tick
+        int aiSlots = 0;
+        _aiItems = _entryCarManager.EntryCars.Select((car, slot) => car.AiMode != AiMode.None ? aiSlots++ : slot).ToArray();
+        _aiRate = new RateDivider(tickRateHz, _configuration.Extra.AiParams.UpdateRateHz);
         Dictionary<EntryCar, List<PositionUpdateOut>> positionUpdates = new();
         foreach (var entryCar in _entryCarManager.EntryCars)
         {
@@ -177,7 +183,7 @@ public class ACServer : BackgroundLifecycleService
             {
                 using (updateLoopTimer.NewTimer())
                 {
-                    IsAiUpdateDue = aiRate.Next();
+                    _aiRate.NextTick();
                     Update?.Invoke(this, EventArgs.Empty);
 
                     for (int i = 0; i < _entryCarManager.EntryCars.Length; i++)
@@ -199,7 +205,7 @@ public class ACServer : BackgroundLifecycleService
                             }
                         }
 
-                        if (fromCar.AiControlled ? IsAiUpdateDue : fromCar.HasUpdateToSend)
+                        if (fromCar.AiControlled ? IsAiUpdateDue(i) : fromCar.HasUpdateToSend)
                         {
                             fromCar.HasUpdateToSend = false;
 

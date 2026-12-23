@@ -112,6 +112,20 @@ public class NetworkConfigurationValidatorTests
             Has.Some.EndsWith(nameof(NetworkConfiguration.ServerTickRateHz)));
     }
 
+    [TestCase(1, true)]
+    [TestCase(30, true)]
+    [TestCase(120, true)]
+    [TestCase(0, false)]
+    [TestCase(121, false)]
+    public void AiUpdateRateIsValidated(int hz, bool valid)
+    {
+        Assert.That(ValidateExtra(new ACExtraConfiguration { AiParams = new AiParams { UpdateRateHz = hz } }),
+            valid ? Is.Empty : Has.Some.EndsWith(nameof(AiParams.UpdateRateHz)));
+    }
+
+    [Test]
+    public void AiTrafficRunsAt30HzByDefault() => Assert.That(new AiParams().UpdateRateHz, Is.EqualTo(30));
+
     [TestCase(99)]
     [TestCase(5001)]
     public void InvalidPingIntervalIsRejected(int ms)

@@ -114,6 +114,8 @@ public partial class AiParams : ObservableObject
     public bool Debug { get; set; } = false;
     [YamlMember(Description = "Update interval for AI spawn point finder")]
     public int AiBehaviorUpdateIntervalHz { get; set; } = 2;
+    [YamlMember(Description = "How often per second each AI car is moved and sent to the players. Independent of CLIENT_SEND_INTERVAL_HZ, limited by the server tick rate (ServerTickRateHz). CPU time and bandwidth of the traffic grow linearly with it; the cars are spread over the server ticks")]
+    public int UpdateRateHz { get; init; } = 30;
     [YamlMember(Description = "Enable AI car headlights during the day")]
     public bool EnableDaytimeLights { get; set; } = false;
     [YamlMember(Description = "AI cars inside these areas will ignore all player obstacles")]
