@@ -5,6 +5,7 @@ the upstream commit it is based on.
 
 ## Unreleased
 
+- AI traffic runs at `CLIENT_SEND_INTERVAL_HZ` even when `ServerTickRateHz` is higher. Before, every extra tick moved and sent all AI cars again, so a fast tick rate multiplied the CPU time and bandwidth of the traffic.
 - Connection ghosting reacts to a high ping after about 5 s instead of 12 s, and switches collisions back on just as much sooner: it uses the median of the last 3 ping samples instead of the last 16. A single spike still never makes a ghost. Such a phase counts towards `MaxGhostEventsPerSession` only once the high ping lasts (the median of the last 16 samples is above the limit as well), so a jittery ping does not disconnect anybody sooner than before.
 - When more than half of the players (at least 3 on the server) have a bad connection at the same moment, their ghost phases do not count (players who have been ghosts for more than 10 s are left out of this) towards `MaxGhostEventsPerSession`: an outage of the server's own line no longer disconnects the whole field.
 - The steward warning about the distance a ghost covered uses the highest speed during the phase and leaves out session changes, car resets and pit teleports by the server, so normal driving during a long phase no longer triggers it.

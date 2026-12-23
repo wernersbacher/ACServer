@@ -16,7 +16,7 @@ public enum ServerMode
 [UsedImplicitly(ImplicitUseKindFlags.Assign, ImplicitUseTargetFlags.WithMembers)]
 public class NetworkConfiguration
 {
-    [YamlMember(Description = "Rate of the server update loop that forwards position updates to the other players. Empty = same as CLIENT_SEND_INTERVAL_HZ in server_cfg.ini. Higher values lower the latency between players but cost CPU and bandwidth (roughly linear in the rate and quadratic in the number of players)")]
+    [YamlMember(Description = "Rate of the server update loop that forwards position updates to the other players. Empty = same as CLIENT_SEND_INTERVAL_HZ in server_cfg.ini. Higher values lower the latency between players at little cost: every position is still sent only once, in more and smaller packets. AI traffic keeps running at CLIENT_SEND_INTERVAL_HZ")]
     public int? ServerTickRateHz { get; init; }
 
     [YamlMember(Description = "Interval between ping requests to each player, in milliseconds. Pings measure latency and keep each player's clock in sync with the server")]
