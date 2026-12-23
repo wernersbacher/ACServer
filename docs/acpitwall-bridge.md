@@ -178,7 +178,7 @@ A driver is reported from its first position update on (not while loading), ever
 | `updatesPerSec` | position updates the server accepted per second in the interval (one decimal; the client sends at most `CLIENT_SEND_INTERVAL_HZ`) |
 | `staleUpdates` | position updates dropped in the interval because a newer one had arrived (reordered UDP packets) |
 | `gapMaxMs` | the longest time without an accepted position update that ended in the interval or still runs at its end, measured from the update before it (which may lie in an earlier interval or session) |
-| `ghostPhases`, `ghostMs` | the ghost phases of the driver (SteamID) in the session and their total length up to now, also over a reconnect (as connection ghosting counts them); a phase running at a session change goes on, counted from the session start, not as a new phase |
+| `ghostPhases`, `ghostMs` | the ghost phases of the driver (SteamID) in the session and their total length up to now, also over a reconnect; includes phases connection ghosting does not count towards `MaxGhostEventsPerSession` because most players had a bad connection at the same time; a phase running at a session change goes on, counted from the session start, not as a new phase |
 | `ghosted` | whether the car is a ghost now |
 
 Per interval: `pingSamples`, `pingMaxMs`, `jitterMs`, `updatesPerSec`, `staleUpdates`, `gapMaxMs`, `clockOffsetChangeMs`. Now: `pingMs`, `clockOffsetMs`, `ghosted`. Cumulative in the session: `ghostPhases`, `ghostMs`. The three ghost fields are absent while connection ghosting is off.

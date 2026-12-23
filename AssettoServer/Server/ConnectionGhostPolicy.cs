@@ -32,6 +32,8 @@ internal enum ConnectionGhostTransition
 /// </summary>
 internal sealed class ConnectionGhostPolicy
 {
+    internal const int MinPlayersForSharedOutage = 3;
+
     private readonly ConnectionGhostingConfiguration _configuration;
     private long _highPingSince = -1;
     private long _packetLossSince = -1;
@@ -43,8 +45,12 @@ internal sealed class ConnectionGhostPolicy
     public ConnectionGhostCause Cause { get; private set; }
     /// <summary>Start of the current or, after it ended, the last ghost phase.</summary>
     public long GhostSince { get; private set; }
-    /// <summary>Ghost phases in the current session, including the current one.</summary>
+    /// <summary>Counted ghost phases in the current session, including the current one if it is counted.</summary>
     public int EventCount { get; private set; }
+    /// <summary>Whether the current or, after it ended, the last ghost phase counts towards MaxGhostEventsPerSession.</summary>
+    public bool IsCounted { get; private set; }
+    /// <summary>The next counted ghost phase disconnects the player.</summary>
+    public bool IsNextEventKick => _configuration.MaxGhostEventsPerSession > 0 && EventCount >= _configuration.MaxGhostEventsPerSession;
     public bool IsKicked { get; private set; }
     /// <summary>The connection is stable again, but another car is too close to switch collisions back on.</summary>
     public bool IsWaitingForClearance { get; private set; }
@@ -66,7 +72,8 @@ internal sealed class ConnectionGhostPolicy
     /// <param name="ping">Current ping in milliseconds</param>
     /// <param name="nearestOtherCarDistance">Distance to the nearest other car in meters, <see cref="float.PositiveInfinity"/> if there is none</param>
     /// <param name="lossStats">Position update loss and rate over the last PacketLossWindowMs, ignored while not valid</param>
-    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance, PositionUpdateLossStats lossStats)
+    /// <param name="sharedOutage">The connections of most players are bad right now (<see cref="IsSharedOutage"/>): a ghost phase starting now is not counted</param>
+    public ConnectionGhostTransition Evaluate(long now, long lastPositionUpdateTime, int ping, float nearestOtherCarDistance, PositionUpdateLossStats lossStats, bool sharedOutage = false)
     {
         if (IsKicked) return ConnectionGhostTransition.None;
 
@@ -74,23 +81,21 @@ internal sealed class ConnectionGhostPolicy
         long updateAge = hasUpdateTime ? Math.Max(0, now - lastPositionUpdateTime) : 0;
         bool timedOut = hasUpdateTime && updateAge >= _configuration.UpdateTimeoutMs;
 
-        bool highPing = _configuration.MaxPingMs > 0 && ping > _configuration.MaxPingMs;
+        bool highPing = IsHighPing(_configuration, ping);
         if (!highPing)
             _highPingSince = -1;
         else if (_highPingSince < 0)
             _highPingSince = now;
         bool highPingExceeded = highPing && now - _highPingSince >= _configuration.HighPingGraceMs;
 
-        bool packetLoss = _configuration.MaxPacketLossPercent > 0 && lossStats.IsValid
-                          && lossStats.LossPercent > _configuration.MaxPacketLossPercent;
+        bool packetLoss = IsPacketLoss(_configuration, lossStats);
         if (!packetLoss)
             _packetLossSince = -1;
         else if (_packetLossSince < 0)
             _packetLossSince = now;
         bool packetLossExceeded = packetLoss && now - _packetLossSince >= _configuration.PacketLossGraceMs;
 
-        bool lowRate = _configuration.MinUpdateRatePercent > 0 && lossStats.IsValid
-                       && lossStats.UpdateRatePercent < _configuration.MinUpdateRatePercent;
+        bool lowRate = IsLowRate(_configuration, lossStats);
         if (!lowRate)
             _lowRateSince = -1;
         else if (_lowRateSince < 0)
@@ -108,6 +113,9 @@ internal sealed class ConnectionGhostPolicy
                 : ConnectionGhostCause.HighPing;
             GhostSince = now;
             _stableSince = -1;
+            IsCounted = !sharedOutage;
+            if (!IsCounted) return ConnectionGhostTransition.GhostStarted;
+
             EventCount++;
 
             if (_configuration.MaxGhostEventsPerSession > 0 && EventCount > _configuration.MaxGhostEventsPerSession)
@@ -145,6 +153,30 @@ internal sealed class ConnectionGhostPolicy
         return ConnectionGhostTransition.GhostEnded;
     }
 
+    private static bool IsHighPing(ConnectionGhostingConfiguration configuration, int ping) =>
+        configuration.MaxPingMs > 0 && ping > configuration.MaxPingMs;
+
+    private static bool IsPacketLoss(ConnectionGhostingConfiguration configuration, in PositionUpdateLossStats lossStats) =>
+        configuration.MaxPacketLossPercent > 0 && lossStats.IsValid && lossStats.LossPercent > configuration.MaxPacketLossPercent;
+
+    private static bool IsLowRate(ConnectionGhostingConfiguration configuration, in PositionUpdateLossStats lossStats) =>
+        configuration.MinUpdateRatePercent > 0 && lossStats.IsValid && lossStats.UpdateRatePercent < configuration.MinUpdateRatePercent;
+
+    /// <summary>
+    /// Whether a connection is bad right now, before any grace time: no position update for half of UpdateTimeoutMs, or
+    /// ping, packet loss or update rate beyond its limit.
+    /// </summary>
+    public static bool IsImpaired(ConnectionGhostingConfiguration configuration, long now, long lastPositionUpdateTime, int ping, in PositionUpdateLossStats lossStats) =>
+        (lastPositionUpdateTime > 0 && (now - lastPositionUpdateTime) * 2 >= configuration.UpdateTimeoutMs)
+        || IsHighPing(configuration, ping) || IsPacketLoss(configuration, lossStats) || IsLowRate(configuration, lossStats);
+
+    /// <summary>
+    /// Whether so many players have a bad connection at the same time that the cause is the server's side and not theirs:
+    /// more than half of them, with at least <see cref="MinPlayersForSharedOutage"/> on track.
+    /// </summary>
+    public static bool IsSharedOutage(int racingPlayers, int impairedPlayers) =>
+        racingPlayers >= MinPlayersForSharedOutage && impairedPlayers * 2 > racingPlayers;
+
     private long StableUpdateAgeMs => Math.Max(1, _configuration.UpdateTimeoutMs / 2);
 
     /// <summary>
@@ -172,6 +204,7 @@ internal sealed class ConnectionGhostPolicy
     {
         IsGhost = false;
         IsKicked = false;
+        IsCounted = false;
         IsWaitingForClearance = false;
         Cause = ConnectionGhostCause.None;
         GhostSince = 0;
@@ -249,11 +282,15 @@ internal static class ConnectionGhostAnalysis
     }
 
     /// <summary>
-    /// Whether a ghost covered clearly more distance than possible at the speeds it had at the start and end of the phase.
+    /// The farthest a car can have driven in <paramref name="durationMs"/> at the highest speed it was seen with.
     /// </summary>
-    internal static bool IsSuspiciousProgress(float traveledMeters, float startSpeed, float endSpeed, long durationMs)
+    internal static float ExpectedMeters(float highestSpeed, long durationMs) => highestSpeed * durationMs / 1000f;
+
+    /// <summary>
+    /// Whether a car covered clearly more distance than possible at the highest speed it was seen with.
+    /// </summary>
+    internal static bool IsSuspiciousProgress(float traveledMeters, float highestSpeed, long durationMs)
     {
-        float expected = MathF.Max(startSpeed, endSpeed) * durationMs / 1000f;
-        return traveledMeters > expected * ProgressToleranceFactor + ProgressToleranceMeters;
+        return traveledMeters > ExpectedMeters(highestSpeed, durationMs) * ProgressToleranceFactor + ProgressToleranceMeters;
     }
 }

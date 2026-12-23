@@ -45,4 +45,14 @@ public class ConnectionGhostServiceTests
         // The bug this guards against: long.MinValue as start value made now - last overflow and the evaluation never ran.
         Assert.That(0L - ConnectionGhostService.NeverEvaluated, Is.GreaterThan(ConnectionGhostService.EvaluationIntervalMs));
     }
+
+    [Test]
+    public void ATeleportedCarIsForgottenInItsOwnDeltasAndInThoseOfTheOthers()
+    {
+        float[] deltas = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
+        ConnectionGhostService.ClearTrackDeltas(deltas, 1, 3);
+
+        Assert.That(deltas, Is.EqualTo(new[] { 0, float.NaN, 2, float.NaN, float.NaN, float.NaN, 6, float.NaN, 8 }));
+    }
 }

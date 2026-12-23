@@ -438,6 +438,105 @@ public class ConnectionGhostPolicyTests
         Assert.That(sim.Transitions, Is.EqualTo(new[] { ConnectionGhostTransition.Kick }));
     }
 
+    [TestCase(4, false)]
+    [TestCase(5, true)]
+    [TestCase(6, true)]
+    public void ReconnectingPlayerAtTheLimitIsWarnedAboutTheNextEvent(int eventCount, bool expected)
+    {
+        var policy = new ConnectionGhostPolicy(Config());
+        policy.Reset(eventCount);
+
+        Assert.That(policy.IsNextEventKick, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void WithoutALimitNoEventKicks()
+    {
+        var policy = new ConnectionGhostPolicy(Config(maxEvents: 0));
+        policy.Reset(eventCount: 50);
+
+        Assert.That(policy.IsNextEventKick, Is.False);
+    }
+
+    // ---- Outages on the server's side ----
+
+    [Test]
+    public void SharedOutageMakesAGhostButIsNotCounted()
+    {
+        var policy = new ConnectionGhostPolicy(Config());
+
+        Assert.That(policy.Evaluate(Start + 1_000, Start, 50, NoCar, default, sharedOutage: true), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.IsGhost, Is.True);
+        Assert.That(policy.IsCounted, Is.False);
+        Assert.That(policy.EventCount, Is.Zero);
+    }
+
+    [Test]
+    public void SharedOutageNeverKicksButTheNextOwnDropDoes()
+    {
+        var policy = new ConnectionGhostPolicy(Config());
+        policy.Reset(eventCount: 5);
+
+        Assert.That(policy.Evaluate(Start + 1_000, Start, 50, NoCar, default, sharedOutage: true), Is.EqualTo(ConnectionGhostTransition.GhostStarted));
+        Assert.That(policy.IsKicked, Is.False);
+        Assert.That(EvalRange(policy, Start + 1_100, Start + 4_200, default), Is.EqualTo(new[] { ConnectionGhostTransition.GhostEnded }));
+
+        Assert.That(policy.Evaluate(Start + 6_000, Start + 5_000, 50, NoCar), Is.EqualTo(ConnectionGhostTransition.Kick));
+        Assert.That(policy.IsCounted, Is.True);
+        Assert.That(policy.EventCount, Is.EqualTo(6));
+    }
+
+    [Test]
+    public void PhaseStaysCountedWhenTheOthersDropOutLater()
+    {
+        var policy = new ConnectionGhostPolicy(Config());
+        policy.Evaluate(Start + 1_000, Start, 50, NoCar);
+        policy.Evaluate(Start + 1_100, Start, 50, NoCar, default, sharedOutage: true);
+
+        Assert.That(policy.IsCounted, Is.True);
+        Assert.That(policy.EventCount, Is.EqualTo(1));
+    }
+
+    [TestCase(1, 1, false)]
+    [TestCase(2, 2, false)]
+    [TestCase(3, 1, false)]
+    [TestCase(3, 2, true)]
+    [TestCase(4, 2, false)]
+    [TestCase(4, 3, true)]
+    [TestCase(20, 10, false)]
+    [TestCase(20, 11, true)]
+    public void SharedOutageNeedsMoreThanHalfOfAtLeastThreePlayers(int racing, int impaired, bool expected)
+    {
+        Assert.That(ConnectionGhostPolicy.IsSharedOutage(racing, impaired), Is.EqualTo(expected));
+    }
+
+    [TestCase(499, 50, false)]
+    [TestCase(500, 50, true)]
+    [TestCase(-100, 50, false)]
+    [TestCase(0, 350, false)]
+    [TestCase(0, 351, true)]
+    public void ImpairedByUpdateAgeOrPingBeforeTheGraceTimes(long updateAge, int ping, bool expected)
+    {
+        Assert.That(ConnectionGhostPolicy.IsImpaired(Config(), Start, Start - updateAge, ping, default), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ImpairedByLossOrUpdateRateOnlyWithValidStats()
+    {
+        Assert.That(ConnectionGhostPolicy.IsImpaired(LossConfig(), Start, Start, 50, Stats()), Is.False);
+        Assert.That(ConnectionGhostPolicy.IsImpaired(LossConfig(), Start, Start, 50, Stats(loss: 21)), Is.True);
+        Assert.That(ConnectionGhostPolicy.IsImpaired(LossConfig(), Start, Start, 50, Stats(rate: 49)), Is.True);
+        Assert.That(ConnectionGhostPolicy.IsImpaired(LossConfig(), Start, Start, 50, InvalidStats()), Is.False);
+    }
+
+    [Test]
+    public void DisabledRulesAndUnknownUpdateTimeDoNotImpair()
+    {
+        var config = LossConfig(maxLoss: 0, minRate: 0, maxPing: 0);
+
+        Assert.That(ConnectionGhostPolicy.IsImpaired(config, Start, 0, 5_000, Stats(loss: 100, rate: 0)), Is.False);
+    }
+
     [Test]
     public void ConfigurationDefaultsMatchDocumentation()
     {
@@ -561,20 +660,20 @@ public class ConnectionGhostPolicyTests
         Assert.That(ConnectionGhostAnalysis.CountOvertakes([], []), Is.Zero);
     }
 
-    [TestCase(100f, 50f, 50f, 2_000, false)]
-    [TestCase(160f, 30f, 60f, 3_000, false)]
-    [TestCase(25f, 0f, 0f, 3_000, false)]
-    [TestCase(400f, 50f, 50f, 2_000, true)]
-    [TestCase(200f, 0f, 0f, 5_000, true)]
-    public void SuspiciousProgress(float traveled, float startSpeed, float endSpeed, long durationMs, bool expected)
+    [TestCase(100f, 50f, 2_000, false)]
+    [TestCase(160f, 60f, 3_000, false)]
+    [TestCase(25f, 0f, 3_000, false)]
+    [TestCase(400f, 50f, 2_000, true)]
+    [TestCase(200f, 0f, 5_000, true)]
+    public void SuspiciousProgress(float traveled, float highestSpeed, long durationMs, bool expected)
     {
-        Assert.That(ConnectionGhostAnalysis.IsSuspiciousProgress(traveled, startSpeed, endSpeed, durationMs), Is.EqualTo(expected));
+        Assert.That(ConnectionGhostAnalysis.IsSuspiciousProgress(traveled, highestSpeed, durationMs), Is.EqualTo(expected));
     }
 
     [Test]
     public void DisabledGhostingIsNotSupportedWithoutWarning()
     {
-        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration { Enabled = false }, CSPVersion.V0_2_8, out var warning);
+        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration { Enabled = false }, CSPVersion.V0_2_8, enableClientMessages: false, out var warning);
 
         Assert.That(supported, Is.False);
         Assert.That(warning, Is.Null);
@@ -585,17 +684,26 @@ public class ConnectionGhostPolicyTests
     [TestCase(1937)]
     public void TooLowMinimumCspVersionDisablesGhostingWithWarning(int? version)
     {
-        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration(), (uint?)version, out var warning);
+        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration(), (uint?)version, enableClientMessages: true, out var warning);
 
         Assert.That(supported, Is.False);
         Assert.That(warning, Does.Contain("0.2.8"));
+    }
+
+    [Test]
+    public void DisabledClientMessagesDisableGhostingWithWarning()
+    {
+        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration(), CSPVersion.V0_2_8, enableClientMessages: false, out var warning);
+
+        Assert.That(supported, Is.False);
+        Assert.That(warning, Does.Contain("EnableClientMessages"));
     }
 
     [TestCase(CSPVersion.V0_2_8)]
     [TestCase(CSPVersion.V0_2_8 + 1000)]
     public void SufficientMinimumCspVersionEnablesGhosting(int version)
     {
-        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration(), (uint)version, out var warning);
+        var supported = ConnectionGhostService.IsSupported(new ConnectionGhostingConfiguration(), (uint)version, enableClientMessages: true, out var warning);
 
         Assert.That(supported, Is.True);
         Assert.That(warning, Is.Null);
