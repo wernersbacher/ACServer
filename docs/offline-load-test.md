@@ -33,10 +33,11 @@ Servers can require a Steward client app (`ACPW-STEWARD` handshake). The probe a
 | `Timeout` | no position update for 2 s | ghost after 1 s, collisions back about 5 s after the end |
 | `PacketLoss` | 30 % of the updates lost for 10 s | ghost after about 3.5 s, back about 4.5 s after the end |
 | `LowRate` | only every third update sent for 10 s | ghost after about 3.6 s, back about 4.4 s after the end |
-| `HighPing` | pings answered 500 ms late for 20 s | ghost after about 12.5 s, back about 11 s after the end: the ping is the median of the last 16 samples (one per second), so it follows slowly |
+| `HighPing` | pings answered 500 ms late for 20 s | ghost after about 5.5 s, back about 5.5 s after the end (the median of the last 3 ping samples, one per second, plus 3 s) |
 | `BelowLimits` | dropouts of 0.9 s, 10 % loss, ping 250 ms | never a ghost |
 | `Clearance` | like `Timeout`, with a car 3 m away until 18 s | collisions stay off until that car is gone |
 | `Kick` | six dropouts of 1.3 s | five ghost phases, the sixth one disconnects |
+| `ServerOutage` | six dropouts of 1.3 s of every driver at once (at least 3 drivers) | six ghost phases that are not counted, nobody is disconnected |
 
 ```powershell
 pwsh -NoProfile -File dev/offline-load-test.ps1 -Bots 6 -SendRateHz 30 -Ghost PacketLoss

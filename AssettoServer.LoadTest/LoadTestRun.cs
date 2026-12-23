@@ -61,7 +61,7 @@ internal static class LoadTestRun
             SpawnPose[]? spawns = null;
             for (int i = 0; i < cars.Length; i++)
             {
-                var driver = new BotClient(i + 1, collisions, i == 0 ? options.Ghost : null);
+                var driver = new BotClient(i + 1, collisions, options.Ghost?.Affects(i + 1) == true ? options.Ghost : null);
                 drivers.Add(driver);
                 await driver.ConnectAsync(options.Http.Address, tcpPort, udpPort, cars[i], content,
                     options.Password, features, options.UdpPort == null, stop.Token);
@@ -108,7 +108,8 @@ internal static class LoadTestRun
             collisions.Print();
             if (options.Ghost is { } scenario)
             {
-                var errors = scenario.Verify(collisions, drivers[0].SessionId, drivers.Skip(1).Select(d => d.Number).ToArray(), drivers[0].KickedAt);
+                var errors = drivers.Where(ghost => scenario.Affects(ghost.Number)).SelectMany(ghost =>
+                    scenario.Verify(collisions, ghost.SessionId, drivers.Where(d => d != ghost).Select(d => d.Number).ToArray(), ghost.KickedAt)).ToList();
                 if (errors.Count > 0)
                     throw new IOException($"Ghost scenario {scenario.Kind}: {string.Join("; ", errors)}.");
                 Console.WriteLine($"Ghost scenario {scenario.Kind}: as expected for all {drivers.Count - 1} other driver(s).");

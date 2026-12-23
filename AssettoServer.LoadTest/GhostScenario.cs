@@ -18,7 +18,9 @@ internal enum GhostScenarioKind
     /// <summary>Like Timeout, but another car stands 3 m away until long after the connection is stable again.</summary>
     Clearance,
     /// <summary>Six dropouts of 1.3 s: five ghost phases, the sixth one disconnects.</summary>
-    Kick
+    Kick,
+    /// <summary>The dropouts of Kick for every driver at once, as when the server's line fails: ghosts, but nobody is disconnected.</summary>
+    ServerOutage
 }
 
 internal enum PositionFate
@@ -31,7 +33,7 @@ internal enum PositionFate
 }
 
 /// <summary>
-/// A connection problem of the first driver on a fixed timeline, and what the other drivers have to see of it with the
+/// A connection problem of the first driver (ServerOutage: of all drivers) on a fixed timeline, and what the other drivers have to see of it with the
 /// default ConnectionGhosting configuration. Times are seconds since the drivers started sending.
 /// </summary>
 internal sealed record GhostScenario(GhostScenarioKind Kind, double FaultStart, double FaultEnd, double Duration,
@@ -54,12 +56,14 @@ internal sealed record GhostScenario(GhostScenarioKind Kind, double FaultStart, 
         GhostScenarioKind.Timeout => new(kind, 5, 7, 18, 0.9, 1.5, 3, 7),
         GhostScenarioKind.PacketLoss => new(kind, 5, 15, 26, 2, 5, 3, 7),
         GhostScenarioKind.LowRate => new(kind, 5, 15, 26, 2, 5, 3, 7),
-        GhostScenarioKind.HighPing => new(kind, 5, 25, 45, 3, 16, 3, 16),
+        GhostScenarioKind.HighPing => new(kind, 5, 25, 36, 4, 8, 4, 8),
         GhostScenarioKind.BelowLimits => new(kind, 5, 35, 40, 0, 0, 0, 0),
         GhostScenarioKind.Clearance => new(kind, 5, 7, 24, 0.9, 1.5, ClearanceUntil - 7, ClearanceUntil - 7 + 1),
-        GhostScenarioKind.Kick => new(kind, 5, 5 + KickOutages * KickPeriod, 5 + KickOutages * KickPeriod, 0, 0, 0, 0),
+        GhostScenarioKind.Kick or GhostScenarioKind.ServerOutage => new(kind, 5, 5 + KickOutages * KickPeriod, 5 + KickOutages * KickPeriod, 0, 0, 0, 0),
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
+
+    public bool Affects(int driver) => driver == 1 || Kind == GhostScenarioKind.ServerOutage;
 
     private bool IsActive(double time) => time >= FaultStart && time < FaultEnd;
 
@@ -76,7 +80,7 @@ internal sealed record GhostScenario(GhostScenarioKind Kind, double FaultStart, 
             // First the dropouts far apart, then steady loss, so that each stays below its limit
             GhostScenarioKind.BelowLimits when sinceStart < 15 => sinceStart % 5 < 0.9 ? PositionFate.Lose : PositionFate.Send,
             GhostScenarioKind.BelowLimits => tick % 10 == 0 ? PositionFate.Lose : PositionFate.Send,
-            GhostScenarioKind.Kick => sinceStart % KickPeriod < KickOutage ? PositionFate.Lose : PositionFate.Send,
+            GhostScenarioKind.Kick or GhostScenarioKind.ServerOutage => sinceStart % KickPeriod < KickOutage ? PositionFate.Lose : PositionFate.Send,
             _ => PositionFate.Send
         };
     }
@@ -97,6 +101,13 @@ internal sealed record GhostScenario(GhostScenarioKind Kind, double FaultStart, 
             {
                 if (off.Length != KickOutages)
                     errors.Add($"driver {observer} saw {off.Length} ghost phases instead of {KickOutages}");
+                continue;
+            }
+
+            if (Kind == GhostScenarioKind.ServerOutage)
+            {
+                if (off.Length != KickOutages || on.Length != KickOutages)
+                    errors.Add($"driver {observer} saw slot {ghostSlot} switched off {off.Length} and on {on.Length} times instead of {KickOutages} times each");
                 continue;
             }
 

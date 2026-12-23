@@ -2,7 +2,7 @@
 param(
     [ValidateRange('Positive')][int]$DurationSeconds = 300,
     [ValidateRange(1, 40)][int]$Bots = 1,
-    [ValidateSet('', 'Timeout', 'PacketLoss', 'LowRate', 'HighPing', 'BelowLimits', 'Clearance', 'Kick')][string]$Ghost = '',
+    [ValidateSet('', 'Timeout', 'PacketLoss', 'LowRate', 'HighPing', 'BelowLimits', 'Clearance', 'Kick', 'ServerOutage')][string]$Ghost = '',
     [ValidateRange(10, 60)][int]$SendRateHz = 18,
     # This port and the next three are used, so that several runs can go in parallel
     [ValidateRange(1024, 65532)][int]$BasePort = 19600,
