@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.11.0 (2026-12-23)
 
 - AI traffic has its own rate, `AiParams.UpdateRateHz` (default 30), independent of `CLIENT_SEND_INTERVAL_HZ` and limited by the server tick rate. Before, every tick moved and sent all AI cars again, so a fast `ServerTickRateHz` multiplied the CPU time and bandwidth of the traffic. With a tick rate above 30 Hz, traffic now runs at 30 Hz unless configured otherwise.
 - When the server ticks faster than the AI traffic runs, the AI cars are spread evenly over the ticks instead of all being moved and sent on the same one.
