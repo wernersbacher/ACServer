@@ -426,6 +426,22 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
     }
 
+    /// <summary>
+    /// Tells one client whether collisions of this car are on, unless it knows already. Under the lock of the changes, so an
+    /// outdated state can never follow a newer one in the client's queue.
+    /// </summary>
+    /// <param name="knownEnabled">The state the client knows</param>
+    /// <returns>The state the client knows now</returns>
+    internal bool SendCollisionState(ACTcpClient client, bool knownEnabled)
+    {
+        lock (_collisionLock)
+        {
+            if (_collisions.Enabled != knownEnabled)
+                client.SendPacket(new CollisionUpdatePacket { SessionId = SessionId, Enabled = _collisions.Enabled });
+            return _collisions.Enabled;
+        }
+    }
+
     private void SetCollisionsDisabledLocked(CollisionDisableReason reason, bool disabled)
     {
         if (!_collisions.Set(reason, disabled)) return;

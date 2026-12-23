@@ -197,6 +197,50 @@ public class BallastBroadcastTests
         Assert.That(car.CollisionDisableReasons, Is.EqualTo(CollisionDisableReason.SoloSession));
     }
 
+    [Test]
+    public void ALoadingClientGetsTheCollisionSwitchesItMissed()
+    {
+        _entryCars.EntryCars[Present].SetCollisions(false);
+        Client(Loading).FireLuaReady();
+        Assert.That(CollisionStates(Loading), Is.EqualTo(new[] { ((byte)Present, false) }));
+
+        // both change while the client loads and gets no broadcasts
+        _entryCars.EntryCars[Present].SetCollisions(true);
+        _entryCars.EntryCars[Driver].SetCollisions(false);
+        Assert.That(CollisionStates(Loading), Is.Empty);
+
+        FinishLoading(Loading);
+        Client(Loading).SendMissedCollisionStates();
+        Assert.That(CollisionStates(Loading), Is.EqualTo(new[] { ((byte)Present, true), ((byte)Driver, false) }));
+    }
+
+    [Test]
+    public void AClientThatMissedNoCollisionSwitchGetsNothingAgain()
+    {
+        _entryCars.EntryCars[Present].SetCollisions(false);
+        Client(Loading).FireLuaReady();
+        Sent(Loading);
+
+        Client(Loading).SendMissedCollisionStates();
+
+        Assert.That(CollisionStates(Loading), Is.Empty);
+    }
+
+    [Test]
+    public void CollisionStatesWaitForTheLuaScript()
+    {
+        _entryCars.EntryCars[Present].SetCollisions(false);
+        FinishLoading(Loading);
+        Client(Loading).SendMissedCollisionStates();
+        Assert.That(CollisionStates(Loading), Is.Empty);
+
+        Client(Loading).FireLuaReady();
+        Assert.That(CollisionStates(Loading), Is.EqualTo(new[] { ((byte)Present, false) }));
+    }
+
+    private (byte, bool)[] CollisionStates(int car) =>
+        Sent(car).OfType<CollisionUpdatePacket>().Select(p => (p.SessionId, p.Enabled)).ToArray();
+
     private ACTcpClient Client(int car) => _entryCars.EntryCars[car].Client!;
 
     private void FinishLoading(int car) => Set(Client(car), nameof(ACTcpClient.HasSentFirstUpdate), true);

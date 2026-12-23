@@ -11,6 +11,7 @@ the upstream commit it is based on.
 - Players are told about the start and the end of every ghost phase, not only once in 30 s, and are warned after rejoining when the next phase will disconnect them.
 - Connection ghosting is disabled with a warning when `EnableClientMessages` is off, since the clients cannot switch collisions off then.
 - `/noclip` and the collision grace of a car reset end when the driver leaves instead of applying to the next driver of the slot; a delayed reset teleport no longer hits that driver either.
+- A player who is still loading no longer misses that collisions of another car were switched off or on (ghosting, `/noclip`, car reset): the switches since their Lua script started are sent when they have finished loading. Before, the wrong state stayed until the next switch of that car.
 - `AssettoServer.LoadTest`: `--ghost <scenario>` gives the first driver a connection problem (timeout, packet loss, low update rate, high ping, repeated dropouts up to the disconnect, a car standing too close, an outage of all drivers at once) and checks when the other drivers see its collisions switched off and on. `dev/offline-load-test.ps1` has `-Ghost`, `-SendRateHz`, `-BasePort` and `-NoBuild`, so several runs can go in parallel.
 
 ## v1.10.3 (2026-12-23)

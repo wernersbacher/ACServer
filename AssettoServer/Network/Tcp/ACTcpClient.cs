@@ -50,6 +50,8 @@ public class ACTcpClient : IClient
     public bool IsDisconnectRequested => _disconnectRequested == 1;
     [MemberNotNullWhen(true, nameof(Name), nameof(Team), nameof(NationCode))]
     public bool HasSentFirstUpdate { get; private set; }
+    /// <summary>Per car whether collisions were on when the client's Lua script got the states, null before.</summary>
+    private bool[]? _knownCollisionStates;
     public bool IsConnected { get; set; }
     public TcpClient TcpClient { get; }
 
@@ -253,14 +255,29 @@ public class ACTcpClient : IClient
     {
         SendPacket(new ApiKeyPacket { Key = ApiKey });
         
-        var connectedCars = _entryCarManager.EntryCars.Where(c => c.Client != null || c.AiControlled).ToList();
-        foreach (var car in connectedCars)
+        var cars = _entryCarManager.EntryCars;
+        var known = new bool[cars.Length];
+        Array.Fill(known, true);
+        // Before the states are read: the first update either sees this or finished loading early enough for the broadcasts
+        Volatile.Write(ref _knownCollisionStates, known);
+        for (int i = 0; i < cars.Length; i++)
         {
-            if (!car.EnableCollisions)
-            {
-                SendPacket(new CollisionUpdatePacket { SessionId = car.SessionId, Enabled = car.EnableCollisions });
-            }
+            if (cars[i].Client != null || cars[i].AiControlled)
+                known[i] = cars[i].SendCollisionState(this, true);
         }
+    }
+
+    /// <summary>
+    /// Changes of the collision state are only sent to clients that finished loading. Makes up for those since the Lua
+    /// script got the states; a script that is not ready yet gets them when it is.
+    /// </summary>
+    internal void SendMissedCollisionStates()
+    {
+        var known = Volatile.Read(ref _knownCollisionStates);
+        if (known == null) return;
+
+        for (int i = 0; i < known.Length; i++)
+            _entryCarManager.EntryCars[i].SendCollisionState(this, known[i]);
     }
 
     internal Task StartAsync()
@@ -926,6 +943,7 @@ public class ACTcpClient : IClient
             }
 
             SendPacket(batched);
+            SendMissedCollisionStates();
 
             if (ChecksumStatus == ChecksumStatus.Failed)
             {
