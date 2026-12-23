@@ -235,7 +235,7 @@ public class ConnectionGhostService : IHostedService
                 continue;
             }
 
-            int ping = car.Ping;
+            int ping = car.RecentPing;
             var sample = new ConnectionSample(car.LastPositionUpdateTime, ping, car.GetPositionUpdateLossStats(now));
             _samples[i] = sample;
             _racingPlayers++;

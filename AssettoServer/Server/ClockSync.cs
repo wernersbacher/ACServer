@@ -20,10 +20,16 @@ public sealed class ClockSync
     /// Extra tolerance on top of half the round trip time before a sample counts as inconsistent with the current offset.
     /// </summary>
     public const int StepToleranceMs = 50;
+    /// <summary>
+    /// Number of samples <see cref="RecentPing"/> is the median of.
+    /// </summary>
+    public const int RecentPingSamples = 3;
 
     private readonly Sample[] _window;
     private readonly Sample[] _stepCandidates = new Sample[StepConfirmSamples];
     private readonly int[] _medianBuffer;
+    private readonly int[] _recentRoundTripTimes = new int[RecentPingSamples];
+    private int _recentNext;
     private int _windowCount;
     private int _windowNext;
     private int _stepCount;
@@ -41,6 +47,12 @@ public sealed class ClockSync
     /// </summary>
     public int RoundTripTimeMs { get; private set; }
     public ushort Ping => (ushort)Math.Clamp(RoundTripTimeMs, 0, ushort.MaxValue);
+    /// <summary>
+    /// Median round trip time of the last <see cref="RecentPingSamples"/> accepted samples, including step candidates.
+    /// Follows a changed latency after two samples, while a single spike never shows. Missing samples count as 0, so it
+    /// is 0 after the first sample and the lower of the two after the second.
+    /// </summary>
+    public ushort RecentPing { get; private set; }
     /// <summary>
     /// Server time minus client time, wrapping like the 32 bit network timestamps.
     /// </summary>
@@ -71,6 +83,9 @@ public sealed class ClockSync
         Offset = 0;
         AcceptedSamples = 0;
         LastRoundTripTimeMs = 0;
+        Array.Clear(_recentRoundTripTimes);
+        _recentNext = 0;
+        RecentPing = 0;
     }
 
     /// <summary>
@@ -93,6 +108,7 @@ public sealed class ClockSync
         _lastSendTime = serverSendTime;
         AcceptedSamples++;
         LastRoundTripTimeMs = rtt;
+        UpdateRecentPing(rtt);
 
         var sample = new Sample(rtt, unchecked((int)(receiveTime - (uint)(rtt / 2) - clientTime)));
 
@@ -198,6 +214,17 @@ public sealed class ClockSync
         RoundTripTimeMs = _windowCount % 2 == 1
             ? span[_windowCount / 2]
             : (span[_windowCount / 2 - 1] + span[_windowCount / 2]) / 2;
+    }
+
+    private void UpdateRecentPing(int rtt)
+    {
+        _recentRoundTripTimes[_recentNext] = rtt;
+        _recentNext = (_recentNext + 1) % RecentPingSamples;
+
+        Span<int> sorted = stackalloc int[RecentPingSamples];
+        _recentRoundTripTimes.CopyTo(sorted);
+        sorted.Sort();
+        RecentPing = (ushort)Math.Clamp(sorted[RecentPingSamples / 2], 0, ushort.MaxValue);
     }
 
     private readonly record struct Sample(int RoundTripTime, int Offset);

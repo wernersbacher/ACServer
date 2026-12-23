@@ -206,6 +206,7 @@ public class ACUdpServer : BackgroundService
                     if (clockSync.AddSample(currentTime, (uint)packet.Time, (uint)packet.ClientTime))
                     {
                         car.Ping = clockSync.Ping;
+                        car.RecentPing = clockSync.RecentPing;
                         car.TimeOffset = clockSync.Offset;
                         car.LastPongTime = currentTime;
                         car.OnPingSampled(clockSync.LastRoundTripTimeMs);

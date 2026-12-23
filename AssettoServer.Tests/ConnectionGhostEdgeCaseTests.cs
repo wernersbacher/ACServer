@@ -109,6 +109,60 @@ public class ConnectionGhostEdgeCaseTests
         Assert.That(sim.Transitions, Is.Empty);
     }
 
+    // ---- Ping samples through ClockSync ----------------------------------------------------------------------------
+
+    [TestCase(0)]
+    [TestCase(300)]
+    [TestCase(900)]
+    public void PingJumpGhostsAboutFiveSecondsLater(int jumpAfterPingMs)
+    {
+        long jump = Start + 30_000 + jumpAfterPingMs;
+        long? ghost = FirstGhostWithPings(sendTime => sendTime >= jump ? 500 : 50, 60_000);
+
+        Assert.That(ghost, Is.Not.Null);
+        // Two samples at 1 s, their round trip time, then HighPingGraceMs
+        Assert.That(ghost!.Value - jump, Is.InRange(4_000, 5_700));
+    }
+
+    [TestCase(0)]
+    [TestCase(1)]
+    [TestCase(30)]
+    public void SinglePingSpikeDoesNotGhost(int spikeSample)
+    {
+        long spike = Start + spikeSample * 1_000L;
+
+        // Also without grace
+        Assert.That(FirstGhostWithPings(sendTime => sendTime == spike ? 900 : 50, 60_000), Is.Null);
+        Assert.That(FirstGhostWithPings(sendTime => sendTime == spike ? 900 : 50, 60_000, highPingGraceMs: 0), Is.Null);
+    }
+
+    /// <summary>One ping per second through <see cref="ClockSync"/>, the policy gets <see cref="ClockSync.RecentPing"/> every 100 ms.</summary>
+    private static long? FirstGhostWithPings(Func<long, int> roundTripTime, int durationMs, int highPingGraceMs = 3_000)
+    {
+        var sync = new ClockSync();
+        var policy = new ConnectionGhostPolicy(new ConnectionGhostingConfiguration { HighPingGraceMs = highPingGraceMs });
+        var pongs = new Queue<(long Send, long Receive)>();
+        for (long now = Start; now < Start + durationMs; now += 10)
+        {
+            if ((now - Start) % 1_000 == 0)
+                pongs.Enqueue((now, now + roundTripTime(now)));
+            while (pongs.TryPeek(out var pong) && pong.Receive <= now)
+            {
+                pongs.Dequeue();
+                long clientTime = pong.Send + (pong.Receive - pong.Send) / 2;
+                Assert.That(sync.AddSample(pong.Receive, (uint)pong.Send, (uint)clientTime), Is.True);
+            }
+
+            if (now % 100 == 0 && policy.Evaluate(now, now, sync.RecentPing, NoCar) == ConnectionGhostTransition.GhostStarted)
+            {
+                Assert.That(policy.Cause, Is.EqualTo(ConnectionGhostCause.HighPing));
+                return now;
+            }
+        }
+
+        return null;
+    }
+
     // ---- Policy timers across ghost phases -------------------------------------------------------------------------
 
     [Test]

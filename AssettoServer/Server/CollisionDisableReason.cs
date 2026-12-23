@@ -9,9 +9,9 @@ namespace AssettoServer.Server;
 public enum CollisionDisableReason
 {
     None = 0,
-    /// <summary>Set through <see cref="EntryCar.SetCollisions"/>, e.g. by admin commands or plugins.</summary>
+    /// <summary>Set through <see cref="EntryCar.SetCollisions"/>, e.g. by admin commands or plugins; cleared when the driver leaves.</summary>
     Manual = 1 << 0,
-    /// <summary>Temporarily set after a car reset.</summary>
+    /// <summary>Temporarily set after a car reset; cleared when the driver leaves.</summary>
     CarReset = 1 << 1,
     /// <summary>Set while the player's connection is too bad to race safely against.</summary>
     ConnectionGhost = 1 << 2,

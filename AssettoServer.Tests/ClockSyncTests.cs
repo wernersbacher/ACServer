@@ -650,6 +650,7 @@ public class ClockSyncTests
         Assert.That(sync.Offset, Is.Zero);
         Assert.That(sync.Ping, Is.Zero);
         Assert.That(sync.AcceptedSamples, Is.Zero);
+        Assert.That(sync.RecentPing, Is.Zero);
 
         // New player: earlier send times and a completely different clock are accepted directly
         Assert.That(Pong(sync, 1_000, 90, -42), Is.True);
@@ -690,6 +691,48 @@ public class ClockSyncTests
 
         Assert.That(Math.Abs(afterStart - TrueOffset), Is.LessThanOrEqualTo(10));
         Assert.That(Math.Abs(sync.Offset - TrueOffset), Is.LessThanOrEqualTo(10));
+    }
+
+    [Test]
+    public void RecentPingIsTheMedianOfTheLastThreeSamples()
+    {
+        var sync = new ClockSync();
+        // Missing samples count as 0: a single first sample may be a spike
+        (int Rtt, int Recent)[] samples = [(500, 0), (60, 60), (70, 70), (500, 70), (80, 80), (400, 400), (450, 400), (50, 400), (60, 60)];
+        for (int i = 0; i < samples.Length; i++)
+        {
+            Assert.That(Pong(sync, 1_000 + i * 1000L, samples[i].Rtt), Is.True);
+            Assert.That(sync.RecentPing, Is.EqualTo(samples[i].Recent), $"sample {i}");
+        }
+    }
+
+    [Test]
+    public void RecentPingIncludesStepCandidates()
+    {
+        var sync = new ClockSync();
+        for (int i = 0; i < 10; i++)
+            Pong(sync, 1_000 + i * 1000L, 40);
+
+        Pong(sync, 11_000, 500, TrueOffset + 10_000);
+        Assert.That(sync.RecentPing, Is.EqualTo(40));
+        Pong(sync, 12_000, 500, TrueOffset + 10_000);
+
+        Assert.That(sync.RecentPing, Is.EqualTo(500));
+        Assert.That(sync.Ping, Is.EqualTo(40));
+        Assert.That(sync.Offset, Is.EqualTo(TrueOffset), "step not confirmed yet");
+    }
+
+    [Test]
+    public void RecentPingIgnoresRejectedSamples()
+    {
+        var sync = new ClockSync();
+        for (int i = 0; i < 3; i++)
+            Pong(sync, 1_000 + i * 1000L, 40);
+
+        for (int i = 0; i < 3; i++)
+            Assert.That(Pong(sync, 3_000, 500), Is.False, "duplicate");
+
+        Assert.That(sync.RecentPing, Is.EqualTo(40));
     }
 
     [Test]

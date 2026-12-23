@@ -47,10 +47,10 @@ public class ConnectionGhostingConfiguration
     [YamlMember(Description = "A player becomes a ghost when no position update arrived for this long, in milliseconds")]
     public int UpdateTimeoutMs { get; init; } = 1000;
 
-    [YamlMember(Description = "A player becomes a ghost when the ping stays above this value for HighPingGraceMs, in milliseconds. 0 = disable")]
+    [YamlMember(Description = "A player becomes a ghost when the ping (median of the last 3 measurements, see PingIntervalMs) stays above this value for HighPingGraceMs, in milliseconds. 0 = disable")]
     public int MaxPingMs { get; init; } = 350;
 
-    [YamlMember(Description = "How long the ping has to stay above MaxPingMs before the player becomes a ghost, in milliseconds")]
+    [YamlMember(Description = "How long the ping has to stay above MaxPingMs before the player becomes a ghost, in milliseconds. A changed ping is noticed after two measurements, which adds up to about 2 seconds with the default PingIntervalMs")]
     public int HighPingGraceMs { get; init; } = 3000;
 
     [YamlMember(Description = "A player becomes a ghost when more than this share of the position updates was lost (gaps in the sequence ids) in the last PacketLossWindowMs, for PacketLossGraceMs, in percent. Ping does not show packet loss. 0 = disable")]

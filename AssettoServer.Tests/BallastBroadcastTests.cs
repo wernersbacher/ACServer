@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Threading.Channels;
 using AssettoServer.Commands.Contexts;
 using AssettoServer.Commands.Modules;
+using AssettoServer.Network.ClientMessages;
 using AssettoServer.Network.Tcp;
 using AssettoServer.Server;
 using AssettoServer.Server.Configuration;
@@ -15,7 +16,7 @@ using Qmmands;
 namespace AssettoServer.Tests;
 
 /// <summary>
-/// Who gets the ballast and restrictor of a car. Real clients on loopback connections whose send loop is not started, so
+/// Who gets the ballast and restrictor of a car, and what of its collision state the next driver keeps. Real clients on loopback connections whose send loop is not started, so
 /// the packets for a client stay in its outgoing queue.
 /// </summary>
 [NonParallelizable] // changes the working directory
@@ -167,6 +168,33 @@ public class BallastBroadcastTests
         module.Ballast(Client(Driver), 55);
         AssertBallast(Sent(Present).OfType<BallastUpdate>(), 55, 40);
         AssertBallast(Sent(Driver).OfType<BallastUpdate>(), 55, 40);
+    }
+
+    [Test]
+    public void CollisionsSwitchedOffForADriverAreBackOnForTheNextOne()
+    {
+        var car = _entryCars.EntryCars[Driver];
+        car.SetCollisions(false);
+        car.SetCollisionsDisabled(CollisionDisableReason.CarReset, true);
+        car.SetCollisionsDisabled(CollisionDisableReason.Steward, true);
+
+        car.Reset();
+
+        Assert.That(car.EnableCollisions, Is.True);
+        Assert.That(Sent(Present).OfType<CollisionUpdatePacket>().Select(p => (p.SessionId, p.Enabled)),
+            Is.EqualTo(new[] { ((byte)Driver, false), ((byte)Driver, true) }));
+    }
+
+    [Test]
+    public void ASoloSessionKeepsCollisionsOffForTheNextDriver()
+    {
+        var car = _entryCars.EntryCars[Driver];
+        car.SetCollisions(false);
+        car.SetCollisionsDisabled(CollisionDisableReason.SoloSession, true);
+
+        car.Reset();
+
+        Assert.That(car.CollisionDisableReasons, Is.EqualTo(CollisionDisableReason.SoloSession));
     }
 
     private ACTcpClient Client(int car) => _entryCars.EntryCars[car].Client!;

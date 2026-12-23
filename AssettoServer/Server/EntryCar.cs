@@ -38,6 +38,11 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     /// </summary>
     public long LastPositionUpdateTime { get; internal set; }
     public ushort Ping { get; internal set; }
+    /// <summary>
+    /// Ping over the last few samples only (<see cref="ClockSync.RecentPing"/>), reacts within seconds where <see cref="Ping"/>
+    /// takes half its window. 0 until the second sample.
+    /// </summary>
+    internal ushort RecentPing { get; set; }
     internal ClockSync ClockSync { get; private set; } = new();
     public DriverOptionsFlags DriverOptionsFlags { get; internal set; }
     public string LegalTyres { get; set; } = "";
@@ -193,6 +198,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         _positionUpdateLossTracker.Reset();
         LastPingTime = 0;
         Ping = 0;
+        RecentPing = 0;
         ClockSync = new ClockSync(_configuration.Extra.Network.ClockSyncWindowSize, _configuration.Extra.Network.ClockSyncMaxSlewMs);
         ForceLights = false;
         Status = new CarStatus
@@ -201,8 +207,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             MandatoryPit = _configuration.Server.PitWindowStart < _configuration.Server.PitWindowEnd,
         };
         TargetCar = null;
-        // ACPitwall switched collisions off for this driver, not for whoever drives the car next
-        SetCollisionsDisabled(CollisionDisableReason.Steward, false);
+        // Collisions were switched off for this driver (/noclip, a car reset, ACPitwall), not for whoever drives the car next
+        SetCollisionsDisabled(CollisionDisableReason.Manual | CollisionDisableReason.CarReset | CollisionDisableReason.Steward, false);
     }
 
     /// <summary>Loss and rate of the position updates received over the last PacketLossWindowMs.</summary>
@@ -403,13 +409,13 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     
     /// <summary>
     /// Switches collisions on or off for the reason <see cref="CollisionDisableReason.Manual"/>. Collisions stay off while
-    /// another reason is active. This is broken on CSP &lt; 0.2.8
+    /// another reason is active, and come back on when the driver leaves. This is broken on CSP &lt; 0.2.8
     /// </summary>
     /// <param name="enable">Enable collisions</param>
     public void SetCollisions(bool enable) => SetCollisionsDisabled(CollisionDisableReason.Manual, !enable);
 
     /// <summary>
-    /// Sets or clears one reason for disabled collisions. Collisions are on when no reason is active, the other players are
+    /// Sets or clears one or more reasons for disabled collisions. Collisions are on when no reason is active, the other players are
     /// only notified when that effective state changes. This is broken on CSP &lt; 0.2.8
     /// </summary>
     public void SetCollisionsDisabled(CollisionDisableReason reason, bool disabled)
@@ -461,6 +467,7 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         var position = splinePoint.Position;
         var direction = - _spline.Operations.GetForwardVector(splinePoint.NextId);
         
+        var client = Client;
         int generation;
         lock (_collisionLock)
         {
@@ -471,7 +478,9 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         _ = Task.Run(async () =>
         {
             await Task.Delay(500);
-            Client?.SendTeleportCarPacket(position, direction);
+            // Not to the next driver, if this one left in the meantime
+            if (Client == client)
+                client?.SendTeleportCarPacket(position, direction);
             await Task.Delay(10000);
             EndCarResetCollisionGrace(generation);
         });
