@@ -12,9 +12,12 @@ using AssettoServer.Shared.Network.Packets.Shared;
 
 namespace AssettoServer.LoadTest;
 
-internal sealed class BotClient(int number) : IDisposable
+internal sealed class BotClient(int number, CollisionLog collisions, GhostScenario? fault) : IDisposable
 {
     internal const uint CspVersion = 4293;
+    // Hashes of the online event structures AS_CollisionUpdate and AS_LuaReady, logged by a debug build of the server
+    private const uint CollisionUpdateEvent = 0x6386E4DD;
+    private const uint LuaReadyEvent = 0x46A6F13C;
     private Vector3 _position = new(1 + (number - 1) * 5, 0, 1);
     private Vector3 _stationaryRotation;
     private IDrivePath? _path;
@@ -37,12 +40,20 @@ internal sealed class BotClient(int number) : IDisposable
     private int _weatherPackets;
     private int _pongs;
     private int _positionsSent;
+    private int _positionTick;
+    private int _sequenceId;
+    private (double Time, Vector3 Position)? _move;
     private int _observedPositions;
     private bool _cspHandshakeAnswered;
     private long _lastObservedPositionMs;
     private bool _welcomed;
     private HandshakeResponse _handshake = null!;
 
+    public int Number => number;
+    public byte SessionId => _handshake.SessionId;
+    public Vector3 Position => _position;
+    /// <summary>When the server kicked this driver, in seconds since the drivers started sending.</summary>
+    public double? KickedAt { get; private set; }
     public string TrackName => _handshake.TrackName;
     public string TrackConfig => _handshake.TrackConfig;
 
@@ -56,6 +67,13 @@ internal sealed class BotClient(int number) : IDisposable
     {
         _position = spawn.Position;
         _stationaryRotation = spawn.Rotation;
+    }
+
+    /// <summary>Stands at one place, then at another one from <paramref name="time"/> on (seconds since the start).</summary>
+    public void UseStops(Vector3 first, double time, Vector3 second)
+    {
+        _position = first;
+        _move = (time, second);
     }
 
     public async Task ConnectAsync(IPAddress address, ushort tcpPort, ushort udpPort, string car, LocalContent content,
@@ -190,10 +208,15 @@ internal sealed class BotClient(int number) : IDisposable
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1d / rate));
         do
         {
-            var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
+            if (_move is { } move && collisions.Now >= move.Time)
+            {
+                _position = move.Position;
+                _move = null;
+            }
+
+            var position = new PositionUpdateIn(unchecked((byte)_sequenceId), unchecked((uint)_clock.ElapsedMilliseconds),
                 _position, _stationaryRotation, Vector3.Zero, 0, 0, 0, 0, 127, 127, 0, 0, default, 0, 0, 0);
-            await SendUdpAsync(socket, buffer, position, token);
-            _positionsSent++;
+            await SendPositionAsync(socket, buffer, position, token);
             await timer.WaitForNextTickAsync(token);
         } while (Stopwatch.GetElapsedTime(started) < duration);
     }
@@ -231,14 +254,25 @@ internal sealed class BotClient(int number) : IDisposable
             byte steerAngle = (byte)Math.Clamp(MathF.Round(127f + turn * 80f), 0f, 254f);
 
             _position = sample.Position;
-            var position = new PositionUpdateIn(unchecked((byte)_positionsSent), unchecked((uint)_clock.ElapsedMilliseconds),
+            var position = new PositionUpdateIn(unchecked((byte)_sequenceId), unchecked((uint)_clock.ElapsedMilliseconds),
                 sample.Position, rotation, sample.Tangent * speed,
                 tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, steerAngle, EngineRpm(speed), Gear(speed), flags, 0,
                 (byte)Math.Clamp(MathF.Round(sample.Gas * 255f), 0f, 255f), sample.Normalized);
-            await SendUdpAsync(socket, buffer, position, token);
-            _positionsSent++;
+            await SendPositionAsync(socket, buffer, position, token);
             await timer.WaitForNextTickAsync(token);
         } while (Stopwatch.GetElapsedTime(started) < duration);
+    }
+
+    private async ValueTask SendPositionAsync(Socket socket, byte[] buffer, PositionUpdateIn position, CancellationToken token)
+    {
+        var fate = fault?.Fate(collisions.Now, _positionTick++) ?? PositionFate.Send;
+        if (fate == PositionFate.Skip) return;
+
+        _sequenceId++;
+        if (fate == PositionFate.Lose) return;
+
+        await SendUdpAsync(socket, buffer, position, token);
+        _positionsSent++;
     }
 
     private static byte EncodeTyreAngularSpeed(float speedMs)
@@ -268,6 +302,7 @@ internal sealed class BotClient(int number) : IDisposable
             var id = reader.Read<ACServerProtocol>();
             if (id == ACServerProtocol.KickCar && reader.Read<byte>() == sessionId)
             {
+                KickedAt = collisions.Now;
                 throw new IOException(
                     $"The server kicked the bot ({reader.Read<KickReason>()}) after {_clock.Elapsed.TotalSeconds:F0} s.");
             }
@@ -302,8 +337,11 @@ internal sealed class BotClient(int number) : IDisposable
                 }
                 else if (messageType == CSPMessageTypeTcp.ClientMessage)
                 {
-                    reader.Read<byte>(); // Sender session ID on server-to-client messages
-                    if (reader.Read<CSPClientMessageType>() != CSPClientMessageType.HandshakeIn)
+                    byte sender = reader.Read<byte>(); // Session ID of the car the message is about
+                    var clientMessageType = reader.Read<CSPClientMessageType>();
+                    if (clientMessageType == CSPClientMessageType.LuaMessage && reader.Read<uint>() == CollisionUpdateEvent)
+                        collisions.Add(number, sender, reader.Read<bool>());
+                    if (clientMessageType != CSPClientMessageType.HandshakeIn)
                         continue;
 
                     uint minimumVersion = reader.Read<uint>();
@@ -313,6 +351,8 @@ internal sealed class BotClient(int number) : IDisposable
 
                     await SendTcpAsync(stream, new CSPHandshakeOut { Version = CspVersion, IsWeatherFxActive = requiresWeatherFx }, token);
                     _cspHandshakeAnswered = true;
+                    // Like the server's Lua script once it runs: the server answers with the cars that have collisions off
+                    await SendTcpAsync(stream, new LuaReady(), token);
                 }
             }
         }
@@ -437,12 +477,11 @@ internal sealed class BotClient(int number) : IDisposable
                 var reader = new PacketReader(null, receiveBuffer.AsMemory(0, length));
                 reader.Read<ACServerProtocol>();
                 var ping = reader.ReadPacket<PingRequest>();
-                await SendUdpAsync(socket, sendBuffer, new PingResponse
-                {
-                    Time = unchecked((int)ping.Time),
-                    ClientTime = unchecked((int)_clock.ElapsedMilliseconds)
-                }, token);
-                _pongs++;
+                int delay = fault?.PongDelay(collisions.Now) ?? 0;
+                if (delay > 0)
+                    _ = SendDelayedPongAsync(socket, ping.Time, delay, token);
+                else
+                    await SendPongAsync(socket, sendBuffer, ping.Time, unchecked((int)_clock.ElapsedMilliseconds), token);
             }
             else if (id is ACServerProtocol.PositionUpdate or ACServerProtocol.MegaPacket
                      || (length >= 3 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.CustomUpdate))
@@ -453,6 +492,40 @@ internal sealed class BotClient(int number) : IDisposable
             {
                 _weatherPackets++;
             }
+        }
+    }
+
+    private async Task SendPongAsync(Socket socket, byte[] buffer, uint pingTime, int clientTime, CancellationToken token)
+    {
+        await SendUdpAsync(socket, buffer, new PingResponse { Time = unchecked((int)pingTime), ClientTime = clientTime }, token);
+        Interlocked.Increment(ref _pongs);
+    }
+
+    /// <summary>A slow connection in both directions: the client reads its clock in the middle of the round trip.</summary>
+    private async Task SendDelayedPongAsync(Socket socket, uint pingTime, int delayMs, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(delayMs / 2, token);
+            int clientTime = unchecked((int)_clock.ElapsedMilliseconds);
+            await Task.Delay(delayMs - delayMs / 2, token);
+            await SendPongAsync(socket, new byte[16], pingTime, clientTime, token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // The run ended while the pong was on its way
+        }
+    }
+
+    private readonly struct LuaReady : IOutgoingNetworkPacket
+    {
+        public void ToWriter(ref PacketWriter writer)
+        {
+            writer.Write(ACServerProtocol.Extended);
+            writer.Write((byte)CSPMessageTypeTcp.ClientMessage);
+            writer.Write((ushort)CSPClientMessageType.LuaMessage);
+            writer.Write(LuaReadyEvent);
+            writer.Write((byte)0);
         }
     }
 

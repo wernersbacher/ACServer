@@ -24,6 +24,26 @@ For running the server's real AI traffic on such a map, including where the `fas
 
 Servers can require a Steward client app (`ACPW-STEWARD` handshake). The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: the server shuts a driver out for the rest of the session after three missing-app kicks.
 
+## Ghost scenarios
+
+`--ghost <scenario>` gives the first driver a connection problem 5 s after the start; the others stay healthy and record the `AS_CollisionUpdate` events they receive. The run fails when a driver sees the switches at another time than expected. The expectations hold for the default `ConnectionGhosting` settings and need a minimum CSP version of 0.2.8. Each scenario has a fixed duration (18 to 53 s), so `--duration` is not allowed; at least 2 drivers are needed.
+
+| scenario | problem of the first driver | expected (measured at 30 Hz) |
+| --- | --- | --- |
+| `Timeout` | no position update for 2 s | ghost after 1 s, collisions back about 5 s after the end |
+| `PacketLoss` | 30 % of the updates lost for 10 s | ghost after about 3.5 s, back about 4.5 s after the end |
+| `LowRate` | only every third update sent for 10 s | ghost after about 3.6 s, back about 4.4 s after the end |
+| `HighPing` | pings answered 500 ms late for 20 s | ghost after about 12.5 s, back about 11 s after the end: the ping is the median of the last 16 samples (one per second), so it follows slowly |
+| `BelowLimits` | dropouts of 0.9 s, 10 % loss, ping 250 ms | never a ghost |
+| `Clearance` | like `Timeout`, with a car 3 m away until 18 s | collisions stay off until that car is gone |
+| `Kick` | six dropouts of 1.3 s | five ghost phases, the sixth one disconnects |
+
+```powershell
+pwsh -NoProfile -File dev/offline-load-test.ps1 -Bots 6 -SendRateHz 30 -Ghost PacketLoss
+```
+
+For several runs in parallel build once, then start each with `-NoBuild` and its own `-BasePort` (it uses that port and the next three).
+
 ## Loopback fixture
 
 Run this from the checkout in PowerShell 7 with the repository's .NET SDK and NuGet packages already installed locally.

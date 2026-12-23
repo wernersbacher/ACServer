@@ -1,7 +1,13 @@
 #Requires -Version 7.0
 param(
     [ValidateRange('Positive')][int]$DurationSeconds = 300,
-    [ValidateRange(1, 40)][int]$Bots = 1
+    [ValidateRange(1, 40)][int]$Bots = 1,
+    [ValidateSet('', 'Timeout', 'PacketLoss', 'LowRate', 'HighPing', 'BelowLimits', 'Clearance', 'Kick')][string]$Ghost = '',
+    [ValidateRange(10, 60)][int]$SendRateHz = 18,
+    # This port and the next three are used, so that several runs can go in parallel
+    [ValidateRange(1024, 65532)][int]$BasePort = 19600,
+    # Use the existing build output (parallel runs must not build at the same time)
+    [switch]$NoBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +18,6 @@ $track = Join-Path $run 'content/tracks/loadtest/data'
 $car = Join-Path $run 'content/cars/loadtest_car'
 $null = New-Item -ItemType Directory -Path $cfg, $track, $car
 $serverName = Split-Path -Leaf $run
-$basePort = 19600
 $httpPort = $basePort + 1
 $pluginPort = $basePort + 2
 $observerPort = $basePort + 3
@@ -27,7 +32,7 @@ HTTP_PORT=$httpPort
 UDP_PLUGIN_LOCAL_PORT=$pluginPort
 UDP_PLUGIN_ADDRESS=127.0.0.1:$observerPort
 REGISTER_TO_LOBBY=0
-CLIENT_SEND_INTERVAL_HZ=18
+CLIENT_SEND_INTERVAL_HZ=$SendRateHz
 MAX_CLIENTS=$Bots
 TIME_OF_DAY_MULT=1
 
@@ -78,10 +83,12 @@ Push-Location -LiteralPath $repo
 try {
     $serverProject = 'AssettoServer/AssettoServer.csproj'
     $botProject = 'AssettoServer.LoadTest/AssettoServer.LoadTest.csproj'
-    dotnet build $serverProject --source $cache -p:NuGetAudit=false -p:UseSharedCompilation=false
-    if ($LASTEXITCODE -ne 0) { throw 'Offline server build failed. Check the local SDK and NuGet cache.' }
-    dotnet build $botProject --source $cache -p:NuGetAudit=false
-    if ($LASTEXITCODE -ne 0) { throw 'Offline bot build failed. Check the local SDK and NuGet cache.' }
+    if (-not $NoBuild) {
+        dotnet build $serverProject --source $cache -p:NuGetAudit=false -p:UseSharedCompilation=false
+        if ($LASTEXITCODE -ne 0) { throw 'Offline server build failed. Check the local SDK and NuGet cache.' }
+        dotnet build $botProject --source $cache -p:NuGetAudit=false
+        if ($LASTEXITCODE -ne 0) { throw 'Offline bot build failed. Check the local SDK and NuGet cache.' }
+    }
     $serverDll = dotnet msbuild $serverProject -getProperty:TargetPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the local server executable.' }
     $botDll = dotnet msbuild $botProject -getProperty:TargetPath
@@ -142,7 +149,8 @@ try {
     }
     if (-not $ready -or $server.HasExited) { throw "Local server did not start. See $run/server.log and server-error.log." }
 
-    $botArgs = @('--http-port', $httpPort, '--content', $run, '--bots', $Bots, '--duration', $DurationSeconds)
+    $botArgs = @('--http-port', $httpPort, '--content', $run, '--bots', $Bots)
+    $botArgs += $Ghost ? @('--ghost', $Ghost) : @('--duration', $DurationSeconds)
     if ($Bots -eq 1) { $botArgs += @('--observe-port', $observerPort) }
     dotnet $botDll @botArgs
     if ($LASTEXITCODE -ne 0) { throw "The local load test failed. See $run/server.log and server-error.log." }

@@ -3,6 +3,10 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
+## Unreleased
+
+- `AssettoServer.LoadTest`: `--ghost <scenario>` gives the first driver a connection problem (timeout, packet loss, low update rate, high ping, repeated dropouts up to the disconnect, a car standing too close) and checks when the other drivers see its collisions switched off and on. `dev/offline-load-test.ps1` has `-Ghost`, `-SendRateHz`, `-BasePort` and `-NoBuild`, so several runs can go in parallel.
+
 ## v1.10.3 (2026-12-23)
 
 - A failed request to the Kunos lobby is logged as one line with the reason instead of a stack trace (details at debug level). It stays a warning; only from the third failed lobby update in a row on is it an error. Lobby requests time out after 15 seconds (before 100); timeouts count as failures and use the second lobby server too.

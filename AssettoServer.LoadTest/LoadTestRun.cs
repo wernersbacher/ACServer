@@ -1,13 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using AssettoServer.Shared.Network.Http.Responses;
 
 namespace AssettoServer.LoadTest;
 
 internal sealed record RunOptions(IPEndPoint Http, ushort? TcpPort, ushort? UdpPort, int Bots, TimeSpan Duration,
-    string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive, bool Spread, bool Roam);
+    string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive, bool Spread, bool Roam, GhostScenario? Ghost);
 
 internal static class LoadTestRun
 {
@@ -52,6 +53,7 @@ internal static class LoadTestRun
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
         var content = new LocalContent(options.ContentRoot);
         var drivers = new List<BotClient>(options.Bots);
+        var collisions = new CollisionLog();
         try
         {
             TrackLap? lap = null;
@@ -59,7 +61,7 @@ internal static class LoadTestRun
             SpawnPose[]? spawns = null;
             for (int i = 0; i < cars.Length; i++)
             {
-                var driver = new BotClient(i + 1);
+                var driver = new BotClient(i + 1, collisions, i == 0 ? options.Ghost : null);
                 drivers.Add(driver);
                 await driver.ConnectAsync(options.Http.Address, tcpPort, udpPort, cars[i], content,
                     options.Password, features, options.UdpPort == null, stop.Token);
@@ -94,7 +96,23 @@ internal static class LoadTestRun
                 Console.WriteLine($"Spawn field: {spawns.Length} drivers between X {minX:F0}..{maxX:F0} and Z {minZ:F0}..{maxZ:F0}.");
             }
 
+            if (options.Ghost?.Kind == GhostScenarioKind.Clearance)
+            {
+                var ghost = drivers[0].Position;
+                drivers[1].UseStops(ghost + new Vector3(0, 0, 3), GhostScenario.ClearanceUntil, ghost + new Vector3(0, 0, 100));
+            }
+
+            collisions.Start();
             await Task.WhenAll(drivers.Select(driver => DriveAsync(driver, options, observer, stop)));
+
+            collisions.Print();
+            if (options.Ghost is { } scenario)
+            {
+                var errors = scenario.Verify(collisions, drivers[0].SessionId, drivers.Skip(1).Select(d => d.Number).ToArray(), drivers[0].KickedAt);
+                if (errors.Count > 0)
+                    throw new IOException($"Ghost scenario {scenario.Kind}: {string.Join("; ", errors)}.");
+                Console.WriteLine($"Ghost scenario {scenario.Kind}: as expected for all {drivers.Count - 1} other driver(s).");
+            }
         }
         finally
         {
@@ -108,6 +126,10 @@ internal static class LoadTestRun
         try
         {
             await driver.DriveAsync(options.Duration, options.Bots, observer, stop.Token);
+        }
+        catch (IOException ex) when (options.Ghost?.Kind == GhostScenarioKind.Kick && driver.KickedAt != null)
+        {
+            Console.WriteLine($"Load Test {driver.Number:D2}: {ex.Message}");
         }
         catch
         {
