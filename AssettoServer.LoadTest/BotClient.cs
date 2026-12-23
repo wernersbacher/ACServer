@@ -12,7 +12,11 @@ using AssettoServer.Shared.Network.Packets.Shared;
 
 namespace AssettoServer.LoadTest;
 
-internal sealed class BotClient(int number, CollisionLog collisions, ForwardLatency latency, GhostScenario? fault) : IDisposable
+/// <summary>The driver a scenario gives a bot, and who gets the packets the server sends it (on the receiving task).</summary>
+internal sealed record BotDriver(string Name, ulong Guid, string Team, string Nation, bool StewardApp, Action<string> Log,
+    Action<ACServerProtocol, PacketReader> Received);
+
+internal sealed class BotClient(int number, CollisionLog collisions, ForwardLatency latency, GhostScenario? fault, BotDriver? scripted = null) : IDisposable
 {
     internal const uint CspVersion = 4293;
     // Hashes of the online event structures AS_CollisionUpdate and AS_LuaReady, logged by a debug build of the server
@@ -22,10 +26,13 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
     private Vector3 _stationaryRotation;
     private IDrivePath? _path;
     private double _pathDistance;
-    private readonly string _name = $"Load Test {number:D2}";
+    private readonly string _name = scripted?.Name ?? $"Load Test {number:D2}";
     // A fresh GUID per run: a Steward-enabled server shuts a GUID out for the rest of the session after repeated failed app
     // handshakes, so reusing fixed IDs would keep every later test run out.
-    private readonly ulong _guid = (ulong)Random.Shared.NextInt64(1, long.MaxValue);
+    private readonly ulong _guid = scripted?.Guid ?? (ulong)Random.Shared.NextInt64(1, long.MaxValue);
+    private readonly Action<string> _log = scripted?.Log ?? Console.WriteLine;
+    // The read loop answers handshakes while a scenario sends its own packets
+    private readonly SemaphoreSlim _tcpSendLock = new(1, 1);
     private readonly TcpClient _tcp = new(AddressFamily.InterNetwork) { NoDelay = true };
     private readonly Socket _udp = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -54,6 +61,9 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
     public Vector3 Position => _position;
     /// <summary>When the server kicked this driver, in seconds since the drivers started sending.</summary>
     public double? KickedAt { get; private set; }
+    /// <summary>The text that came with a kick.</summary>
+    public string? KickMessage { get; private set; }
+    public HandshakeResponse Handshake => _handshake;
     public string TrackName => _handshake.TrackName;
     public string TrackConfig => _handshake.TrackConfig;
 
@@ -89,7 +99,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
                 throw new IOException("The handshake UDP port differs from /INFO. Set --udp-port explicitly.");
 
             await ConnectUdpAsync(address, udpPort, _handshake.SessionId, setup.Token);
-            Console.WriteLine($"{_name}: slot {_handshake.SessionId}, {_handshake.CarModel}, {_handshake.RefreshRateHz} Hz.");
+            _log($"{_name}: slot {_handshake.SessionId}, {_handshake.CarModel}, {_handshake.RefreshRateHz} Hz.");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -105,8 +115,8 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             ClientVersion = 202,
             Guid = _guid,
             Name = _name,
-            Team = "",
-            Nation = "",
+            Team = scripted?.Team ?? "",
+            Nation = scripted?.Nation ?? "",
             RequestedCar = car,
             Password = password,
             Features = features
@@ -117,10 +127,10 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         if (id == ACServerProtocol.AuthFailed)
             throw new IOException($"{_name}: {reader.ReadUTF32String()}");
         if (id != ACServerProtocol.NewCarConnection)
-            throw new IOException($"{_name}: server rejected the join ({id}).");
+            throw new JoinRejectedException($"{_name}: server rejected the join ({id}).", id);
 
         var handshake = reader.ReadPacket<HandshakeResponse>();
-        if (handshake.RefreshRateHz == 0 || handshake.CarModel != car)
+        if (handshake.RefreshRateHz == 0 || handshake.CarModel != car.Split(':')[0])
             throw new IOException($"{_name}: invalid refresh rate or unexpected car in the server handshake.");
 
         await SendTcpAsync(stream, content.BuildChecksums(handshake), token);
@@ -194,6 +204,58 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             Console.WriteLine($"Positions verified on local UDP plugin feed: {_observedPositions}.");
     }
 
+    /// <summary>
+    /// Sends what <paramref name="pose"/> returns at the server's rate (nothing for null) and answers the server, until the
+    /// connection ends. Returns why it ended.
+    /// </summary>
+    public async Task<string> RunAsync(Func<CarPose?> pose, CancellationToken cancellationToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task tcp = ReadServerTcpAsync(_tcp.GetStream(), SessionId, stop.Token);
+        Task[] tasks = [tcp, ReadServerUdpAsync(_udp, stop.Token), SendPosesAsync(pose, stop.Token)];
+        var ended = await Task.WhenAny(tasks);
+        // The UDP socket can notice the end first, but only the TCP connection knows the reason
+        await Task.WhenAny(tcp, Task.Delay(1000, stop.Token));
+        if (tcp.IsCompleted)
+            ended = tcp;
+
+        await stop.CancelAsync();
+        try
+        {
+            await Task.WhenAll(tasks);
+        }
+        catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
+        {
+            // Reported below
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return ended.Exception?.InnerException?.Message ?? "The connection ended.";
+    }
+
+    private async Task SendPosesAsync(Func<CarPose?> pose, CancellationToken token)
+    {
+        var buffer = new byte[64];
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1d / _handshake.RefreshRateHz));
+        do
+        {
+            if (pose() is { } current)
+                await SendPositionAsync(_udp, buffer, BuildUpdate(current.Sample, current.Ahead, current.SpeedMs), token);
+        } while (await timer.WaitForNextTickAsync(token));
+    }
+
+    public ValueTask SendAsync<T>(T packet, CancellationToken token) where T : IOutgoingNetworkPacket =>
+        SendTcpAsync(_tcp.GetStream(), packet, token);
+
+    public ValueTask SendCleanExitAsync(CancellationToken token) => SendAsync(new CleanExit(), token);
+
+    /// <summary>Drops the connection like a crashed game: a TCP reset, no clean exit.</summary>
+    public void Abort()
+    {
+        _tcp.LingerState = new LingerOption(true, 0);
+        Dispose();
+    }
+
     private Task SendPositionsAsync(Socket socket, byte rate, long started, TimeSpan duration, TimeSpan phase, CancellationToken token)
     {
         return _path is { } path
@@ -243,24 +305,28 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             _pathDistance += speed * dt;
 
             var ahead = path.Sample(_pathDistance + 5d);
-            float turn = MathF.Atan2(ahead.Tangent.X * sample.Tangent.Z - ahead.Tangent.Z * sample.Tangent.X,
-                Vector3.Dot(ahead.Tangent, sample.Tangent));
-            var rotation = new Vector3(
-                MathF.Atan2(sample.Tangent.Z, sample.Tangent.X) - MathF.PI / 2f,
-                (MathF.Atan2(new Vector2(sample.Tangent.Z, sample.Tangent.X).Length(), sample.Tangent.Y) - MathF.PI / 2f) * -1f,
-                sample.Camber);
-            byte tyreSpeed = EncodeTyreAngularSpeed(speed);
-            var flags = sample.Brake > 0.05f || sample.SpeedMs < speed ? CarStatusFlags.BrakeLightsOn : 0;
-            byte steerAngle = (byte)Math.Clamp(MathF.Round(127f + turn * 80f), 0f, 254f);
-
             _position = sample.Position;
-            var position = new PositionUpdateIn(unchecked((byte)_sequenceId), unchecked((uint)_clock.ElapsedMilliseconds),
-                sample.Position, rotation, sample.Tangent * speed,
-                tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, steerAngle, EngineRpm(speed), Gear(speed), flags, 0,
-                (byte)Math.Clamp(MathF.Round(sample.Gas * 255f), 0f, 255f), sample.Normalized);
-            await SendPositionAsync(socket, buffer, position, token);
+            await SendPositionAsync(socket, buffer, BuildUpdate(sample, ahead, speed), token);
             await timer.WaitForNextTickAsync(token);
         } while (Stopwatch.GetElapsedTime(started) < duration);
+    }
+
+    private PositionUpdateIn BuildUpdate(LapSample sample, LapSample ahead, float speed)
+    {
+        float turn = MathF.Atan2(ahead.Tangent.X * sample.Tangent.Z - ahead.Tangent.Z * sample.Tangent.X,
+            Vector3.Dot(ahead.Tangent, sample.Tangent));
+        var rotation = new Vector3(
+            MathF.Atan2(sample.Tangent.Z, sample.Tangent.X) - MathF.PI / 2f,
+            (MathF.Atan2(new Vector2(sample.Tangent.Z, sample.Tangent.X).Length(), sample.Tangent.Y) - MathF.PI / 2f) * -1f,
+            sample.Camber);
+        byte tyreSpeed = EncodeTyreAngularSpeed(speed);
+        var flags = sample.Brake > 0.05f || sample.SpeedMs < speed ? CarStatusFlags.BrakeLightsOn : 0;
+        byte steerAngle = (byte)Math.Clamp(MathF.Round(127f + turn * 80f), 0f, 254f);
+
+        return new PositionUpdateIn(unchecked((byte)_sequenceId), unchecked((uint)_clock.ElapsedMilliseconds),
+            sample.Position, rotation, sample.Tangent * speed,
+            tyreSpeed, tyreSpeed, tyreSpeed, tyreSpeed, steerAngle, steerAngle, EngineRpm(speed), Gear(speed), flags, 0,
+            (byte)Math.Clamp(MathF.Round(sample.Gas * 255f), 0f, 255f), sample.Normalized);
     }
 
     private async ValueTask SendPositionAsync(Socket socket, byte[] buffer, PositionUpdateIn position, CancellationToken token)
@@ -301,6 +367,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             var reader = await ReadTcpAsync(stream, token);
             _tcpPackets++;
             var id = reader.Read<ACServerProtocol>();
+            scripted?.Received(id, reader);
             if (id == ACServerProtocol.KickCar && reader.Read<byte>() == sessionId)
             {
                 KickedAt = collisions.Now;
@@ -317,11 +384,13 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             if (id == ACServerProtocol.Chat)
             {
                 var chat = reader.ReadPacket<ChatMessage>();
+                if (scripted is { StewardApp: false })
+                    continue;
                 if (chat.Message.StartsWith("ACPW-STEWARD ", StringComparison.Ordinal))
                 {
                     await AnswerStewardHandshakeAsync(chat.Message, token);
                 }
-                else
+                else if (scripted == null)
                 {
                     Console.WriteLine($"{_name}: chat from slot {chat.SessionId}: {chat.Message}");
                 }
@@ -334,7 +403,8 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
                     uint length = reader.Read<uint>();
                     int available = Math.Min((int)length, reader.Buffer.Length - reader.ReadPosition);
                     string message = Encoding.UTF8.GetString(reader.Buffer.Slice(reader.ReadPosition, available).Span);
-                    Console.WriteLine($"{_name}: server kick message: {message}");
+                    KickMessage = message;
+                    _log($"{_name}: server kick message: {message}");
                 }
                 else if (messageType == CSPMessageTypeTcp.ClientMessage)
                 {
@@ -365,9 +435,10 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         const string helloPath = "/api/steward/hello";
         if (parts.Length < 4 || parts[0] != "ACPW-STEWARD" || parts[1] != "1"
             || !Uri.TryCreate(parts[2], UriKind.Absolute, out var helloUrl)
-            || !helloUrl.AbsolutePath.EndsWith(helloPath, StringComparison.Ordinal))
+            || !helloUrl.AbsolutePath.EndsWith(helloPath, StringComparison.Ordinal)
+            || (scripted != null && !helloUrl.IsLoopback))
         {
-            Console.WriteLine($"{_name}: ignored an invalid steward handshake: {message}");
+            _log($"{_name}: ignored an invalid steward handshake: {message}");
             return;
         }
 
@@ -377,7 +448,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             string body = await response.Content.ReadAsStringAsync(token);
             if (!response.IsSuccessStatusCode)
             {
-                Console.WriteLine($"{_name}: steward hello failed (HTTP {(int)response.StatusCode}): {body}");
+                _log($"{_name}: steward hello failed (HTTP {(int)response.StatusCode}): {body}");
                 return;
             }
 
@@ -394,13 +465,13 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             }
             catch (JsonException)
             {
-                Console.WriteLine($"{_name}: steward hello returned an unexpected answer: {body}");
+                _log($"{_name}: steward hello returned an unexpected answer: {body}");
                 return;
             }
 
             if (string.IsNullOrEmpty(stewardToken))
             {
-                Console.WriteLine($"{_name}: steward hello returned no token: {body}");
+                _log($"{_name}: steward hello returned no token: {body}");
                 return;
             }
 
@@ -409,7 +480,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             _heartbeatStop = CancellationTokenSource.CreateLinkedTokenSource(token);
             string heartbeatUrl = parts[2][..^helloPath.Length] + "/api/steward/heartbeat";
             _ = SendStewardHeartbeatsAsync(stewardToken, heartbeatUrl, heartbeatSeconds, _heartbeatStop.Token);
-            Console.WriteLine($"{_name}: steward app handshake accepted, heartbeat every {heartbeatSeconds} s.");
+            _log($"{_name}: steward app handshake accepted, heartbeat every {heartbeatSeconds} s.");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -417,7 +488,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"{_name}: steward hello failed: {ex.Message}");
+            _log($"{_name}: steward hello failed: {ex.Message}");
         }
     }
 
@@ -439,13 +510,13 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
                 using var response = await Http.PostAsync(url, StewardForm("token", stewardToken), token);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
-                    Console.WriteLine($"{_name}: the steward token expired; waiting for a new handshake.");
+                    _log($"{_name}: the steward token expired; waiting for a new handshake.");
                     return;
                 }
 
                 if (!response.IsSuccessStatusCode)
                 {
-                    Console.WriteLine($"{_name}: steward heartbeat failed (HTTP {(int)response.StatusCode}).");
+                    _log($"{_name}: steward heartbeat failed (HTTP {(int)response.StatusCode}).");
                     continue;
                 }
 
@@ -457,7 +528,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"{_name}: steward heartbeat failed: {ex.Message}");
+            _log($"{_name}: steward heartbeat failed: {ex.Message}");
         }
     }
 
@@ -473,6 +544,12 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
                 continue;
 
             var id = (ACServerProtocol)receiveBuffer[0];
+            if (id == ACServerProtocol.RaceStart && scripted != null)
+            {
+                var start = new PacketReader(null, receiveBuffer.AsMemory(0, length));
+                start.Read<ACServerProtocol>();
+                scripted.Received(id, start);
+            }
             if (id == ACServerProtocol.PingUpdate && length == 7)
             {
                 var reader = new PacketReader(null, receiveBuffer.AsMemory(0, length));
@@ -520,6 +597,11 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         }
     }
 
+    private readonly struct CleanExit : IOutgoingNetworkPacket
+    {
+        public void ToWriter(ref PacketWriter writer) => writer.Write(ACServerProtocol.CleanExitDrive);
+    }
+
     private readonly struct LuaReady : IOutgoingNetworkPacket
     {
         public void ToWriter(ref PacketWriter writer)
@@ -558,11 +640,19 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         return reader;
     }
 
-    private ValueTask SendTcpAsync<T>(NetworkStream stream, T packet, CancellationToken token) where T : IOutgoingNetworkPacket
+    private async ValueTask SendTcpAsync<T>(NetworkStream stream, T packet, CancellationToken token) where T : IOutgoingNetworkPacket
     {
-        var writer = new PacketWriter(stream, _tcpSendBuffer);
-        writer.WritePacket(in packet);
-        return writer.SendAsync(token);
+        await _tcpSendLock.WaitAsync(token);
+        try
+        {
+            var writer = new PacketWriter(stream, _tcpSendBuffer);
+            writer.WritePacket(in packet);
+            await writer.SendAsync(token);
+        }
+        finally
+        {
+            _tcpSendLock.Release();
+        }
     }
 
     private static ValueTask<int> SendUdpAsync<T>(Socket socket, byte[] buffer, T packet, CancellationToken token)
@@ -581,3 +671,12 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
         _tcp.Dispose();
     }
 }
+
+/// <summary>The server answered the join with something other than a slot.</summary>
+internal sealed class JoinRejectedException(string message, ACServerProtocol answer) : IOException(message)
+{
+    public ACServerProtocol Answer => answer;
+}
+
+/// <summary>Where a scripted car is. A negative speed drives backwards.</summary>
+internal readonly record struct CarPose(LapSample Sample, LapSample Ahead, float SpeedMs);

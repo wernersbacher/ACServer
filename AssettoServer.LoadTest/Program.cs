@@ -19,9 +19,11 @@ var drive = new Option<bool>("--drive") { Description = "Drive along the track's
 var spread = new Option<bool>("--spread") { Description = "Place stationary drivers in groups along the track's AI splines (ai/fast_lane.ai or fast_lane.aip), e.g. for freeroam maps" };
 var roam = new Option<bool>("--roam") { Description = "Drive in groups along the track's AI spline network (fast_lane.aip), following ConnectEnd links and junctions like server traffic" };
 var ghost = new Option<GhostScenarioKind?>("--ghost") { Description = "Give the first driver (ServerOutage: every driver) a connection problem and check when the others see its collisions switched off and on (default ConnectionGhosting settings, sets the duration)" };
+var scenarioFile = new Option<FileInfo?>("--scenario") { Description = "JSON file with drivers and what they do, for tests against a server on this machine; writes JSON lines, exit code 1 if a step failed" };
+var stopWithStdin = new Option<bool>("--stop-with-stdin") { Description = "With --scenario: end the run when the standard input is closed" };
 var command = new RootCommand("Run simulated Assetto Corsa drivers against one AssettoServer instance you operate")
 {
-    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort, drive, spread, roam, ghost
+    server, httpPort, tcpPort, udpPort, bots, duration, content, car, password, observePort, drive, spread, roam, ghost, scenarioFile, stopWithStdin
 };
 
 command.Validators.Add(result =>
@@ -42,6 +44,19 @@ command.Validators.Add(result =>
         result.AddError("--roam cannot be combined with --drive or --spread.");
     if (result.GetValue(observePort).HasValue && (count != 1 || address == null || !IPAddress.IsLoopback(address)))
         result.AddError("--observe-port is for the single-driver loopback test.");
+    if (result.GetValue(scenarioFile) is { } file)
+    {
+        if (!file.Exists)
+            result.AddError($"The scenario file {file.FullName} does not exist.");
+        // A scenario makes up laps and penalties, which must not end up in the results of anybody else's server
+        if (address != null && !IPAddress.IsLoopback(address))
+            result.AddError("--scenario only works with a server on this machine (--server 127.0.0.1).");
+        Option[] others = [bots, duration, car, observePort, drive, spread, roam, ghost];
+        foreach (var other in others.Where(option => result.GetResult(option) is { Implicit: false }))
+            result.AddError($"{other.Name} cannot be combined with --scenario.");
+    }
+    else if (result.GetValue(stopWithStdin))
+        result.AddError("--stop-with-stdin needs --scenario.");
     if (result.GetValue(ghost) is { } kind)
     {
         if (kind == GhostScenarioKind.ServerOutage && count < 3)
@@ -64,12 +79,20 @@ command.SetAction(async (result, cancellationToken) =>
     try
     {
         var target = new IPEndPoint(IPAddress.Parse(result.GetValue(server) ?? loopbackAddress), result.GetValue(httpPort) ?? 8081);
+        string joinPassword = result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "";
+        string contentRoot = result.GetValue(content)?.FullName ?? Environment.CurrentDirectory;
+        if (result.GetValue(scenarioFile) is { } file)
+        {
+            var options = new ScenarioOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), contentRoot, joinPassword);
+            return await RunScenarioAsync(file, options, result.GetValue(stopWithStdin), cancellationToken);
+        }
+
         var scenario = result.GetValue(ghost) is { } ghostKind ? GhostScenario.Create(ghostKind) : null;
-        var options = new RunOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), result.GetValue(bots) ?? 1,
-            TimeSpan.FromSeconds(scenario?.Duration ?? result.GetValue(duration) ?? 60), result.GetValue(content)?.FullName ?? Environment.CurrentDirectory, result.GetValue(car),
-            result.GetValue(password) ?? Environment.GetEnvironmentVariable("ASSETTOSERVER_LOADTEST_PASSWORD") ?? "", result.GetValue(observePort),
+        var runOptions = new RunOptions(target, result.GetValue(tcpPort), result.GetValue(udpPort), result.GetValue(bots) ?? 1,
+            TimeSpan.FromSeconds(scenario?.Duration ?? result.GetValue(duration) ?? 60), contentRoot, result.GetValue(car),
+            joinPassword, result.GetValue(observePort),
             result.GetValue(drive), result.GetValue(spread), result.GetValue(roam), scenario);
-        await LoadTestRun.RunAsync(options, cancellationToken);
+        await LoadTestRun.RunAsync(runOptions, cancellationToken);
         return 0;
     }
     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -84,3 +107,37 @@ command.SetAction(async (result, cancellationToken) =>
 });
 
 return await command.Parse(args).InvokeAsync();
+
+static async Task<int> RunScenarioAsync(FileInfo file, ScenarioOptions options, bool stopWithStdin, CancellationToken cancellationToken)
+{
+    Scenario scenario;
+    try
+    {
+        scenario = Scenario.Parse(await File.ReadAllTextAsync(file.FullName, cancellationToken));
+    }
+    catch (ScenarioException ex)
+    {
+        Console.Error.WriteLine($"Invalid scenario {file.FullName}:{Environment.NewLine}{ex.Message}");
+        return 2;
+    }
+
+    using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    if (stopWithStdin)
+    {
+        // A thread of its own: a read of the console cannot be cancelled
+        new Thread(() =>
+        {
+            while (Console.In.Read() >= 0) { }
+            try
+            {
+                stop.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The run is already over
+            }
+        }) { IsBackground = true }.Start();
+    }
+
+    return await new ScenarioRun(scenario, options, Console.Out).RunAsync(stop.Token) ? 0 : 1;
+}

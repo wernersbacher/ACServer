@@ -34,7 +34,25 @@ internal sealed class TrackLap : IDrivePath
         Length = distances[^1] + Vector3.Distance(positions[^1], positions[0]);
     }
 
+    /// <summary>A circle around the origin, for test tracks without an AI line.</summary>
+    public static TrackLap Circle(float radius, int points = 720)
+    {
+        var positions = Enumerable.Range(0, points)
+            .Select(i => new Vector3(radius * MathF.Cos(i * MathF.Tau / points), 0, radius * MathF.Sin(i * MathF.Tau / points))).ToArray();
+        var distances = new float[points];
+        for (int i = 1; i < points; i++)
+            distances[i] = distances[i - 1] + Vector3.Distance(positions[i - 1], positions[i]);
+        return new TrackLap(positions, distances, new float[points], new float[points], new float[points], new float[points]);
+    }
+
     public static TrackLap Load(string contentRoot, string trackName, string trackConfig)
+    {
+        return TryLoad(contentRoot, trackName, trackConfig)
+            ?? throw new IOException($"No ai/fast_lane.ai found for {trackName} in {contentRoot}. Run without --drive or add the track's AI line.");
+    }
+
+    /// <summary>The track's AI line, null if it has none.</summary>
+    public static TrackLap? TryLoad(string contentRoot, string trackName, string trackConfig)
     {
         string trackId = trackName.StartsWith("csp/", StringComparison.Ordinal)
             ? trackName[(trackName.LastIndexOf('/') + 1)..]
@@ -46,7 +64,7 @@ internal sealed class TrackLap : IDrivePath
 
         string? path = candidates.FirstOrDefault(File.Exists);
         if (path == null)
-            throw new IOException($"No ai/fast_lane.ai found for {trackId} in {contentRoot}. Run without --drive or add the track's AI line.");
+            return null;
 
         FastLane lane;
         try

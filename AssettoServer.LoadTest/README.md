@@ -18,4 +18,6 @@ On a server that requires the Steward client app, every driver answers the `ACPW
 
 The probe uses a server with `UseSteamAuth: false`. If it has a join password, set `ASSETTOSERVER_LOADTEST_PASSWORD`.
 
+`--scenario <file>` plays a JSON file with drivers and what they do (laps, cuts, collisions, pit stops, chat, joining and leaving) against a server on this machine and reports it as JSON lines, for end-to-end tests: [scripted bots](../docs/scripted-bots.md).
+
 See the [load-test guide](../docs/offline-load-test.md) for the loopback fixture and more options.

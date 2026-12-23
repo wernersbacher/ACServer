@@ -10,30 +10,15 @@ namespace AssettoServer.LoadTest;
 internal sealed record RunOptions(IPEndPoint Http, ushort? TcpPort, ushort? UdpPort, int Bots, TimeSpan Duration,
     string ContentRoot, string? Car, string Password, ushort? ObserverPort, bool Drive, bool Spread, bool Roam, GhostScenario? Ghost);
 
+/// <summary>What the server says about itself over HTTP, and the client features to join with.</summary>
+internal sealed record ServerInfo(InfoResponse Info, EntryListResponse Entries, ushort TcpPort, ushort UdpPort, string Features);
+
 internal static class LoadTestRun
 {
     public static async Task RunAsync(RunOptions options, CancellationToken token)
     {
-        using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
-        {
-            BaseAddress = new Uri($"http://{options.Http}/"),
-            Timeout = TimeSpan.FromSeconds(10)
-        };
-        var info = await http.GetFromJsonAsync<InfoResponse>("INFO", token)
-            ?? throw new IOException("/INFO returned no server information.");
-        ushort tcpPort = options.TcpPort ?? info.TPort;
-        ushort udpPort = options.UdpPort ?? info.Port;
-        if (tcpPort == 0 || udpPort == 0)
-            throw new IOException("Set the game TCP and UDP ports explicitly or use a server that advertises them in /INFO.");
-
-        var entries = await http.GetFromJsonAsync<EntryListResponse>("JSON%7C0", token)
-            ?? throw new IOException("The server returned no entry list.");
-        if (entries.Features?.Contains("STEAM_TICKET") == true)
-            throw new IOException("This server requires Steam authentication. This test client supports server-password and open joins.");
-        if (info.Pass && string.IsNullOrEmpty(options.Password))
-            throw new IOException("The server requires a join password. Set ASSETTOSERVER_LOADTEST_PASSWORD or --password.");
-        if (Encoding.UTF8.GetByteCount(options.Password) > byte.MaxValue)
-            throw new IOException("The server join password exceeds the protocol's 255-byte limit.");
+        using var http = CreateHttp(options.Http);
+        var (info, entries, tcpPort, udpPort, features) = await ReadServerAsync(http, options.TcpPort, options.UdpPort, options.Password, token);
 
         string[] cars = (entries.Cars ?? []).Where(slot => slot.IsEntryList && !slot.IsConnected
                 && (options.Car == null || slot.Model == options.Car))
@@ -44,9 +29,6 @@ internal static class LoadTestRun
         if (cars.Any(model => !LocalContent.IsFileName(model) || Encoding.UTF8.GetByteCount(model) > byte.MaxValue))
             throw new IOException("The server advertised an invalid car model identifier.");
 
-        string features = entries.Features?.Contains("WEATHERFX_V1") == true
-            ? $"CLIENT_MESSAGES,CUSTOM_UPDATE,WEATHERFX_V1,{BotClient.CspVersion}"
-            : $"CLIENT_MESSAGES,CUSTOM_UPDATE,{BotClient.CspVersion}";
         Console.WriteLine($"Target {info.Name}: HTTP {options.Http}, TCP {tcpPort}, UDP {udpPort}, {options.Bots} driver(s).");
 
         using var observer = options.ObserverPort is ushort port ? new UdpClient(new IPEndPoint(IPAddress.Loopback, port)) : null;
@@ -122,6 +104,37 @@ internal static class LoadTestRun
             foreach (var driver in drivers)
                 driver.Dispose();
         }
+    }
+
+    internal static HttpClient CreateHttp(IPEndPoint server) => new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
+    {
+        BaseAddress = new Uri($"http://{server}/"),
+        Timeout = TimeSpan.FromSeconds(10)
+    };
+
+    internal static async Task<ServerInfo> ReadServerAsync(HttpClient http, ushort? requestedTcpPort, ushort? requestedUdpPort, string password,
+        CancellationToken token)
+    {
+        var info = await http.GetFromJsonAsync<InfoResponse>("INFO", token)
+            ?? throw new IOException("/INFO returned no server information.");
+        ushort tcpPort = requestedTcpPort ?? info.TPort;
+        ushort udpPort = requestedUdpPort ?? info.Port;
+        if (tcpPort == 0 || udpPort == 0)
+            throw new IOException("Set the game TCP and UDP ports explicitly or use a server that advertises them in /INFO.");
+
+        var entries = await http.GetFromJsonAsync<EntryListResponse>("JSON%7C0", token)
+            ?? throw new IOException("The server returned no entry list.");
+        if (entries.Features?.Contains("STEAM_TICKET") == true)
+            throw new IOException("This server requires Steam authentication. This test client supports server-password and open joins.");
+        if (info.Pass && string.IsNullOrEmpty(password))
+            throw new IOException("The server requires a join password. Set ASSETTOSERVER_LOADTEST_PASSWORD or --password.");
+        if (Encoding.UTF8.GetByteCount(password) > byte.MaxValue)
+            throw new IOException("The server join password exceeds the protocol's 255-byte limit.");
+
+        string features = entries.Features?.Contains("WEATHERFX_V1") == true
+            ? $"CLIENT_MESSAGES,CUSTOM_UPDATE,WEATHERFX_V1,{BotClient.CspVersion}"
+            : $"CLIENT_MESSAGES,CUSTOM_UPDATE,{BotClient.CspVersion}";
+        return new ServerInfo(info, entries, tcpPort, udpPort, features);
     }
 
     private static async Task DriveAsync(BotClient driver, RunOptions options, UdpClient? observer, CancellationTokenSource stop)

@@ -10,7 +10,7 @@ A custom game server for Assetto Corsa, built for freeroam and racing events. Th
 - `ScheduledWeatherPlugin` (weather changes at fixed times)
 - Opt-in batched car updates in the UDP plugin protocol
 - Connection ghosting
-- `AssettoServer.LoadTest`, a load-test tool (see [docs/offline-load-test.md](docs/offline-load-test.md))
+- `AssettoServer.LoadTest`, a load-test tool (see [docs/offline-load-test.md](docs/offline-load-test.md)) whose drivers can also play a script for end-to-end tests ([docs/scripted-bots.md](docs/scripted-bots.md))
 - Offline mode for local tests (`--offline` or `ASSETTOSERVER_OFFLINE=1`, see [docs/offline-load-test.md](docs/offline-load-test.md#offline-mode))
 
 ## Versions

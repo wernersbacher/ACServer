@@ -8,6 +8,7 @@ the upstream commit it is based on.
 - `--offline` keeps the Steward bridge to ACPitwall, which only ever connects to loopback. Before, offline mode switched it off.
 - The environment variable `ASSETTOSERVER_OFFLINE=1` starts the server in offline mode without a command line argument, for a server started by ACPitwall. The log says at the start that the server is offline.
 - Offline mode allows `AutoModerationPlugin`, `ReplayPlugin` and `ScheduledWeatherPlugin`, which open no connections. All other plugins are still refused.
+- `AssettoServer.LoadTest`: `--scenario <file>` plays a JSON file with drivers and what they do (laps with times, sectors and cuts, collisions, pit stops, chat, Steward app messages, leaving and joining again) against a server on the same machine. It reports JSON lines and exits with 1 when a step fails, for end-to-end tests with the real server ([docs/scripted-bots.md](docs/scripted-bots.md)).
 
 ## v1.11.0 (2026-12-23)
 

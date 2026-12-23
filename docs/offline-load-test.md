@@ -24,6 +24,8 @@ For running the server's real AI traffic on such a map, including where the `fas
 
 Servers can require a Steward client app (`ACPW-STEWARD` handshake). The probe answers the `ACPW-STEWARD 1 <url> <nonce>` chat handshake, posts the nonce, and keeps the returned token alive with heartbeats, so the drivers are not kicked for a missing app. Every run uses fresh driver IDs: the server shuts a driver out for the rest of the session after three missing-app kicks.
 
+`--scenario <file>` makes the drivers do what a JSON file says and is only for a server on this machine: see [scripted-bots.md](scripted-bots.md).
+
 ## Forwarding latency
 
 With at least 2 drivers the run ends with the time from sending a position update to its arrival at the other drivers (median, 95 % and 99 %) and the share that arrived. All drivers run in one process and share a clock. The server forwards updates at its next tick, so most of the time is the wait for that tick; when two updates of a car arrive within one tick, only the newer one is forwarded, which lowers the share. In Freeroam mode the share is low by design, since distant cars are sent less often.

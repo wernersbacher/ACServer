@@ -5,7 +5,7 @@ using AssettoServer.Shared.Utils;
 
 namespace AssettoServer.LoadTest;
 
-internal sealed class LocalContent(string root)
+internal sealed class LocalContent(string root, bool allowMissingCarData = false)
 {
     private readonly Dictionary<(string Path, bool SurfaceFix), byte[]> _hashes = new();
 
@@ -52,7 +52,9 @@ internal sealed class LocalContent(string root)
             offset += MD5.HashSizeInBytes;
         }
 
-        GetHash($"{carPath}/data.acd", surfaceFix: false).CopyTo(hashes, offset);
+        // A server allowed to run without a car's data.acd (IgnoreConfigurationErrors.MissingCarChecksums) accepts any checksum
+        if (!allowMissingCarData || File.Exists(Path.Join(root, $"{carPath}/data.acd")))
+            GetHash($"{carPath}/data.acd", surfaceFix: false).CopyTo(hashes, offset);
         return new ChecksumPacket { Checksum = hashes };
     }
 

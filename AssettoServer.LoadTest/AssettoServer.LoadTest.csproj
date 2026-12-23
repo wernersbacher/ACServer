@@ -5,7 +5,11 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <Features>runtime-async=on</Features>
+        <InvariantGlobalization>true</InvariantGlobalization>
     </PropertyGroup>
+    <ItemGroup>
+        <InternalsVisibleTo Include="AssettoServer.Tests" />
+    </ItemGroup>
     <ItemGroup>
         <PackageReference Include="System.CommandLine" />
         <PackageReference Include="YamlDotNet" />
