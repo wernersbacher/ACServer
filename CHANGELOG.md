@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.13.0 (2026-12-24)
 
 - ACPitwall can ask for the movement of all cars (`car_states`, up to 20 samples per second and car) for a 3D live view. Nothing is recorded or sent while it does not ask ([docs/acpitwall-bridge.md](docs/acpitwall-bridge.md#car-states)).
 - `AssettoServer.LoadTest`: the cars of a scenario look where they drive on the way into and out of the pits, steer to the right side, and send valid wheel speeds and the reverse gear when they drive backwards.
