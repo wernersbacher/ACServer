@@ -1,4 +1,5 @@
 using System.Numerics;
+using AssettoServer.Server;
 using ReplayPlugin.Data;
 
 namespace ReplayPlugin;
@@ -13,8 +14,8 @@ internal sealed class ReplayMotion
 {
     /// <summary>Positions further apart than this are not joined (ms), as PositionUpdateSequencer.ResyncTimeoutMs.</summary>
     public const long MaxGapMs = 1000;
-    /// <summary>A sample older than this when it arrives has no usable timestamp and counts for its arrival (ms), as PositionUpdateSequencer.MaxMonotonicHoldMs.</summary>
-    public const long MaxAgeMs = 2000;
+    /// <summary><see cref="CarMotion.MaxSampleAgeMs"/></summary>
+    public const long MaxAgeMs = CarMotion.MaxSampleAgeMs;
     /// <summary>Without a next sample a car goes on at its last velocity for this long (ms), then it stands.</summary>
     public const long MaxCoastMs = 250;
 
@@ -94,12 +95,8 @@ internal sealed class ReplayMotion
         return true;
     }
 
-    /// <summary>Whether the car cannot have driven this far (put back to the pits).</summary>
-    private static bool IsTeleport(in ReplayCarFrame from, in ReplayCarFrame to, float seconds)
-    {
-        var speed = Math.Max(20, Math.Max(ToVector3(from.Velocity).Length(), ToVector3(to.Velocity).Length()));
-        return Vector3.Distance(from.WorldTranslation, to.WorldTranslation) > 5 + 2.5f * speed * seconds;
-    }
+    private static bool IsTeleport(in ReplayCarFrame from, in ReplayCarFrame to, float seconds) =>
+        CarMotion.IsTeleport(from.WorldTranslation, to.WorldTranslation, ToVector3(from.Velocity).Length(), ToVector3(to.Velocity).Length(), seconds);
 
     private static void Interpolate(ref ReplayCarFrame state, in ReplayCarFrame to, float f, float seconds)
     {

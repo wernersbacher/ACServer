@@ -54,7 +54,7 @@ internal sealed class StewardCommandChannel : BackgroundService
                 var replays = _executor.Replays;
                 // once the events are stopped for the run (ACPitwall refused them) this build reports no kinds, so
                 // ACPitwall does not ask for them again (it answers at once while the kinds differ)
-                IReadOnlyList<string> eventKinds = _events.Stopped ? [] : StewardEventKinds.Reported(appMessages, replays);
+                IReadOnlyList<string> eventKinds = _events.Stopped ? [] : _events.Offered(StewardEventKinds.Reported(appMessages, replays));
                 var poll = await _bridge.PollCommandsAsync(results, StewardCommandTypes.Offered(appMessages, replays), stoppingToken,
                     eventKinds, _events.Wanted);
                 switch (poll.Status)

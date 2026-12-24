@@ -62,7 +62,7 @@ The steps of a driver run in order. Without anything else a step starts when the
 
 `laps` reports `timeMs` with three equal sectors or the `sectorsMs` (they must add up). `driveMs` is how long the lap really takes, so a 90 s lap can be driven in 4 s; the server does not compare the two. `cuts` belong to every lap of the step. `pit` (`stopMs`, `tyre`) drives through the pit lane at the end of the lap and stops in the own box. `during` is a list of `collision`, `chat`, `app`, `tyre`, `outage`, `leave` and `drop` with `atMs` from the start of the step; after a collision with `stopMs` the car stands for that long and still finishes its lap in time. In a race `laps` waits for the green light. A lap the server does not accept is a failed step; so is a session that ends before `count` laps are driven. When the server sends the car to its pit box, the lap starts again there.
 
-The car follows `ai/fast_lane.ai` of the track, or a circle around the origin if there is none, starts on its grid slot in a race and otherwise in its pit box, and crosses the finish line when it reports the lap. The pit lane is a line 12 m beside the last 12 % of the lap, not the one of the 3D model.
+The car follows `ai/fast_lane.ai` of the track, or a circle around the origin if there is none, starts on its grid slot in a race and otherwise in its pit box, and crosses the finish line when it reports the lap. Rotation, velocity, wheel speeds, steering, gear and brake lights fit the way it takes; between sectors and at a stop the speed changes at once. The pit lane is a line 12 m beside the last 12 % of the lap, not the one of the 3D model.
 
 ## Output
 

@@ -16,8 +16,8 @@ namespace AssettoServer.Server;
 
 /// <summary>
 /// The bridge to ACPitwall (docs/acpitwall-bridge.md). AssettoServer opens every connection: POST /finish at the end of a
-/// session, the command channel POST /commands (long poll) and the server events POST /events, all on ACPitwall's
-/// loopback listener and authenticated with the per-run token. AssettoServer listens on nothing for it.
+/// session, the command channel POST /commands (long poll), the server events POST /events and the car states POST /positions,
+/// all on ACPitwall's loopback listener and authenticated with the per-run token. AssettoServer listens on nothing for it.
 /// </summary>
 public sealed class StewardAdjudicationBridge : IDisposable
 {
@@ -36,10 +36,13 @@ public sealed class StewardAdjudicationBridge : IDisposable
         [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(15)];
     /// <summary>How long a POST /events may take (ACPitwall answers at once).</summary>
     internal static readonly TimeSpan EventsTimeout = TimeSpan.FromSeconds(10);
+    /// <summary>How long a POST /positions may take: the next batch waits for it and is worth more.</summary>
+    internal static readonly TimeSpan PositionsTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Uri? _endpoint;
     private readonly Uri? _commands;
     private readonly Uri? _events;
+    private readonly Uri? _positions;
     private readonly string? _token;
     private readonly HttpClient? _http;
 
@@ -67,6 +70,7 @@ public sealed class StewardAdjudicationBridge : IDisposable
         // the command channel lives next to /finish on ACPitwall's listener
         _commands = new Uri(address, "commands");
         _events = new Uri(address, "events");
+        _positions = new Uri(address, "positions");
         _token = token;
         _http = new HttpClient(handler ?? new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false })
         {
@@ -270,16 +274,24 @@ public sealed class StewardAdjudicationBridge : IDisposable
     internal const int EventsEnvelopeBytes = 40;
 
     /// <summary>Like <see cref="PostEventsAsync"/> with the events already written as JSON (<see cref="EncodeEvent"/>).</summary>
-    internal async Task<StewardEventsStatus> PostEncodedEventsAsync(IReadOnlyList<byte[]> events, int dropped, CancellationToken stoppingToken)
+    internal Task<StewardEventsStatus> PostEncodedEventsAsync(IReadOnlyList<byte[]> events, int dropped, CancellationToken stoppingToken) =>
+        PostAsync(_events, EventsBody(events, dropped), new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" }, EventsTimeout, "server events", stoppingToken);
+
+    /// <summary>Hands a batch of car states (<see cref="StewardCarStateBatch"/>) to ACPitwall (POST /positions).</summary>
+    internal Task<StewardEventsStatus> PostPositionsAsync(byte[] batch, CancellationToken stoppingToken) =>
+        PostAsync(_positions, batch, new MediaTypeHeaderValue("application/octet-stream"), PositionsTimeout, "car states", stoppingToken);
+
+    private async Task<StewardEventsStatus> PostAsync(Uri? address, byte[] body, MediaTypeHeaderValue contentType, TimeSpan limit, string what,
+        CancellationToken stoppingToken)
     {
         if (_http == null)
             return new StewardEventsStatus(StewardPollStatus.Disabled);
 
         try
         {
-            var content = new ByteArrayContent(EventsBody(events, dropped));
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-            using var request = new HttpRequestMessage(HttpMethod.Post, _events)
+            var content = new ByteArrayContent(body);
+            content.Headers.ContentType = contentType;
+            using var request = new HttpRequestMessage(HttpMethod.Post, address)
             {
                 Content = content
             };
@@ -287,7 +299,7 @@ public sealed class StewardAdjudicationBridge : IDisposable
             request.Headers.Add(ProtocolHeader, Protocol);
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            timeout.CancelAfter(EventsTimeout);
+            timeout.CancelAfter(limit);
             using var response = await _http.SendAsync(request, timeout.Token);
             return response.StatusCode switch
             {
@@ -306,13 +318,13 @@ public sealed class StewardAdjudicationBridge : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or NotSupportedException)
         {
-            Log.Debug("ACPitwall server events failed: {Error}", ex.GetType().Name);
+            Log.Debug("Sending the {What} to ACPitwall failed: {Error}", what, ex.GetType().Name);
             return new StewardEventsStatus(StewardPollStatus.Failed);
         }
         catch (Exception ex)
         {
             // never let anything unexpected end the sender (and with it the host): try again after a pause
-            Log.Warning(ex, "ACPitwall server events failed unexpectedly");
+            Log.Warning(ex, "Sending the {What} to ACPitwall failed unexpectedly", what);
             return new StewardEventsStatus(StewardPollStatus.Failed);
         }
     }

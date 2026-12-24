@@ -103,6 +103,8 @@ public class Startup
         builder.RegisterType<ServerStewardConnectionQualityMonitor>().AsSelf().SingleInstance().AutoActivate();
         builder.RegisterType<ServerStewardIncidentRecorder>().AsSelf().SingleInstance().AutoActivate();
         builder.RegisterType<ServerStewardReplayEvents>().AsSelf().SingleInstance().AutoActivate();
+        // the movement of the cars for ACPitwall's 3D view (POST /positions)
+        builder.RegisterType<ServerStewardCarStates>().AsSelf().As<IHostedService>().SingleInstance().AutoActivate();
         builder.RegisterType<StewardEventStream>().AsSelf().As<IHostedService>().SingleInstance();
         // the messages of ACPitwall's Steward app over CSP online events (only with the bridge and client messages on)
         builder.RegisterType<StewardAppMessages>().AsSelf().SingleInstance().AutoActivate();

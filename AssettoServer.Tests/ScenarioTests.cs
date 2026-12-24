@@ -172,6 +172,18 @@ public class ScenarioTests
     }
 
     [Test]
+    public void TheCarLooksWhereItDrives()
+    {
+        var line = new DrivingLine(TrackLap.Circle(300), slots: 4);
+        double end = 2 * line.Length;
+        for (double distance = line.PitBox(2); distance < end; distance += 1)
+        {
+            var way = line.Pose(distance + 0.5, 50, distance < 0, end).Sample.Position - line.Pose(distance - 0.5, 50, distance < 0, end).Sample.Position;
+            Assert.That(Vector3.Dot(line.Pose(distance, 50, distance < 0, end).Sample.Tangent, Vector3.Normalize(way)), Is.GreaterThan(0.9995), $"at {distance}, also into the pit lane");
+        }
+    }
+
+    [Test]
     public void TheServerReadsTheFramesOfAnAppMessage()
     {
         string message = new('x', 2000);

@@ -32,21 +32,34 @@ internal sealed class DrivingLine(TrackLap lap, int slots)
     /// <param name="pitsAt">The finish line before which the car goes through the pit lane, null for none.</param>
     public CarPose Pose(double distance, double speedMs, bool leavesPits, double? pitsAt)
     {
+        float speed = (float)Math.Clamp(speedMs, -MaxSpeedMs, MaxSpeedMs);
+        // Along the way the car really takes, also where it changes over to the pit lane
+        const double step = 0.5;
+        LapSample At(double at)
+        {
+            var way = Position(at + step, leavesPits, pitsAt) - Position(at - step, leavesPits, pitsAt);
+            return lap.Sample(at) with
+            {
+                Position = Position(at, leavesPits, pitsAt),
+                Tangent = Vector3.Normalize(way),
+                SpeedMs = MathF.Abs(speed),
+                Gas = speed != 0 ? 1 : 0,
+                Brake = speed != 0 ? 0 : 1
+            };
+        }
+
+        return new CarPose(At(distance), At(distance + 5), speed);
+    }
+
+    private Vector3 Position(double distance, bool leavesPits, double? pitsAt)
+    {
         double offset = 0;
         if (leavesPits && distance < 0)
             offset = Math.Min(1, -distance / (PitRamp * Length));
         else if (pitsAt is { } line)
             offset = Math.Clamp(Math.Min(distance - line - PitEntryDistance, line - distance) / (PitRamp * Length), 0, 1);
 
-        float speed = (float)Math.Clamp(speedMs, -MaxSpeedMs, MaxSpeedMs);
         var sample = lap.Sample(distance);
-        sample = sample with
-        {
-            Position = sample.Position + Vector3.Normalize(Vector3.Cross(sample.Tangent, Vector3.UnitY)) * (float)offset * PitOffset,
-            SpeedMs = MathF.Abs(speed),
-            Gas = speed > 0 ? 1 : 0,
-            Brake = 0
-        };
-        return new CarPose(sample, lap.Sample(distance + 5), speed);
+        return sample.Position + Vector3.Normalize(Vector3.Cross(sample.Tangent, Vector3.UnitY)) * (float)(offset * offset * (3 - 2 * offset)) * PitOffset;
     }
 }

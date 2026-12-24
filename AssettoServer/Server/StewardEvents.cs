@@ -134,8 +134,11 @@ internal static class StewardEventKinds
     /// <summary>A short clip of the movement of the cars involved in a collision (<see cref="StewardIncidentRecorder"/>).</summary>
     public const string Incident = "incident";
 
+    /// <summary>The movement of the cars (<see cref="ServerStewardCarStates"/>): negotiated like an event, but sent with POST /positions, never queued.</summary>
+    public const string CarStates = "car_states";
+
     /// <summary>What this build reports, sent with every poll (eventCapabilities) so ACPitwall asks only for these.</summary>
-    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision, DrsCrossing, WrongWay, Jump, ConnectionQuality, Incident];
+    public static readonly IReadOnlyList<string> All = [TyreCompound, MandatoryPit, JumpStart, SectorSplit, CarReset, PitTeleport, Collision, DrsCrossing, WrongWay, Jump, ConnectionQuality, Incident, CarStates];
 
     /// <summary>
     /// app_message: a message of the driver's Steward app (StewardAppMessages). Offered only while the app messages are
@@ -196,6 +199,8 @@ internal sealed class StewardEventQueue
     private readonly int _capacity;
     private volatile HashSet<string> _wanted = new(StringComparer.Ordinal);
     private TaskCompletionSource _signal = NewSignal();
+    private TaskCompletionSource _wantedSignal = NewSignal();
+    private volatile string[] _refused = [];
     private int _dropped;
     private int _incidents;
     private int _wantedVersion;
@@ -226,7 +231,7 @@ internal sealed class StewardEventQueue
     /// <summary>
     /// Sets the kinds ACPitwall asks for (the "events" of a poll answer); kinds this build does not know are ignored.
     /// Queued events of kinds no longer wanted are dropped (not counted). Ignored once the events are stopped
-    /// (<see cref="Stop"/>): nobody would send them.
+    /// (<see cref="Stop"/>), and for a kind that is refused (<see cref="Refuse"/>): nobody would send them.
     /// </summary>
     public void SetWanted(IEnumerable<string> kinds)
     {
@@ -235,7 +240,10 @@ internal sealed class StewardEventQueue
         {
             if (_stopped)
                 return;
+            wanted.ExceptWith(_refused);
             _wanted = wanted;
+            _wantedSignal.TrySetResult();
+            _wantedSignal = NewSignal();
             Interlocked.Increment(ref _wantedVersion);
             if (_events.Count == 0)
                 return;
@@ -245,6 +253,40 @@ internal sealed class StewardEventQueue
                 _events.Enqueue(evt);
             _incidents = kept.Count(IsIncident);
         }
+    }
+
+    /// <summary>Completes once ACPitwall wants the kind (at once if it does now).</summary>
+    public async Task WaitWantedAsync(string kind, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (_lock)
+            {
+                if (_wanted.Contains(kind))
+                    return;
+                changed = _wantedSignal.Task;
+            }
+            await changed.WaitAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>Takes a single kind off for the run (ACPitwall refused it): it is not wanted or offered any more, the others go on.</summary>
+    public void Refuse(string kind)
+    {
+        lock (_lock)
+        {
+            _refused = [.._refused, kind];
+            _wanted = new HashSet<string>(_wanted.Where(k => k != kind), StringComparer.Ordinal);
+            Interlocked.Increment(ref _wantedVersion);
+        }
+    }
+
+    /// <summary>The kinds without those refused for the run.</summary>
+    public IReadOnlyList<string> Offered(IReadOnlyList<string> kinds)
+    {
+        var refused = _refused;
+        return refused.Length == 0 ? kinds : kinds.Where(kind => !refused.Contains(kind)).ToArray();
     }
 
     /// <summary>Queues the event if ACPitwall wants its kind; returns whether it was queued.</summary>

@@ -324,7 +324,8 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             sample.Camber);
         byte tyreSpeed = EncodeTyreAngularSpeed(speed);
         var flags = sample.Brake > 0.05f || sample.SpeedMs < speed ? CarStatusFlags.BrakeLightsOn : 0;
-        byte steerAngle = (byte)Math.Clamp(MathF.Round(127f + turn * 80f), 0f, 254f);
+        // Degrees of the steering wheel, right positive: a wheelbase of 2.6 m on the arc to the point 5 m ahead, 17:1. turn is positive to the left
+        byte steerAngle = (byte)Math.Clamp(MathF.Round(127f - turn * (2.6f / 5f * 17f * 180f / MathF.PI)), 0f, 254f);
 
         return new PositionUpdateIn(unchecked((byte)_sequenceId), unchecked((uint)_clock.ElapsedMilliseconds),
             sample.Position, rotation, sample.Tangent * speed,
@@ -348,20 +349,23 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
     private static byte EncodeTyreAngularSpeed(float speedMs)
     {
         float tyreAngularSpeed = speedMs / (MathF.PI * 0.66f) * 6f;
-        return (byte)(Math.Clamp(MathF.Round(MathF.Log10(tyreAngularSpeed + 1f) * 20f) * Math.Sign(tyreAngularSpeed), -100f, 154f) + 100f);
+        return (byte)(Math.Clamp(MathF.Round(MathF.Log10(MathF.Abs(tyreAngularSpeed) + 1f) * 20f) * Math.Sign(tyreAngularSpeed), -100f, 154f) + 100f);
     }
 
+    // As the game sends it: 0 reverse, 1 neutral, 2 the first gear
     private static byte Gear(float speedMs) => speedMs switch
     {
-        < 15f => 1,
-        < 30f => 2,
-        < 50f => 3,
-        < 70f => 4,
-        < 90f => 5,
-        _ => 6
+        < 0f => 0,
+        0f => 1,
+        < 15f => 2,
+        < 30f => 3,
+        < 50f => 4,
+        < 70f => 5,
+        < 90f => 6,
+        _ => 7
     };
 
-    private static ushort EngineRpm(float speedMs) => (ushort)Math.Clamp(1000f + speedMs * 3.6f * 35f, 1000f, 8500f);
+    private static ushort EngineRpm(float speedMs) => (ushort)Math.Clamp(1000f + MathF.Abs(speedMs) * 3.6f * 35f, 1000f, 8500f);
 
     private async Task ReadServerTcpAsync(NetworkStream stream, byte sessionId, CancellationToken token)
     {

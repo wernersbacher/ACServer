@@ -270,7 +270,7 @@ public class ScenarioServerTests
                         received.Enqueue((id, reader.Buffer.Length > reader.ReadPosition ? reader.Read<byte>() : (byte)0, null));
                 }));
             await client.ConnectAsync(server.Http.Address, info.TcpPort, info.UdpPort, "loadtest_car", new LocalContent(server.Folder), "", info.Features, true, token);
-            var sample = new LapSample(new Vector3(10 * running.Count, 0, 0), Vector3.UnitX, 20, 1, 0, 0, 0.1f);
+            var sample = new LapSample(new Vector3(10 + 10 * running.Count, 0, 0), Vector3.UnitX, 20, 1, 0, 0, 0.1f);
             running.Add(client.RunAsync(() => loaded is { IsCompleted: false } ? null : new CarPose(sample, sample, 20), stop.Token));
             return (client, received);
         }
@@ -328,6 +328,7 @@ public class ScenarioServerTests
             Assert.That(anna.Received.Where(p => p.First == camera && p.Id is ACServerProtocol.CarConnected or ACServerProtocol.CarDisconnected
                 or ACServerProtocol.SectorSplit or ACServerProtocol.LapCompleted or ACServerProtocol.TyreCompoundChange), Is.Empty);
             Assert.That(server.Events.Where(e => (int)e["carId"]! == camera), Is.Empty);
+            Assert.That(server.Positions.SelectMany(p => CarStateSample.Read(p.Body)).Select(s => s.Car).Distinct(), Is.EquivalentTo(new[] { 0, 2 }), "car states");
             var feed = server.Feed.Where(p => p.Length > 1).ToArray();
             Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.CarUpdate && p[1] == camera), Is.Zero);
             Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.CarUpdate && p[1] == 0), Is.GreaterThan(0));
@@ -397,6 +398,132 @@ public class ScenarioServerTests
         await run.ContinueWith(_ => { }, CancellationToken.None);
     }
 
+    private const string DrivingScenario = """
+        {
+          "circleRadiusM": 300,
+          "drivers": [
+            { "name": "Anna", "guid": "76561198000000001", "car": "loadtest_car", "steps": [
+              { "do": "laps", "count": 1, "timeMs": 90000, "driveMs": 24000, "pit": { "stopMs": 2000 } },
+              { "do": "jump", "spline": 0.5 },
+              { "do": "wrongWay", "ms": 1500 }
+            ] },
+            { "name": "Ben", "guid": "76561198000000002", "car": "loadtest_car", "steps": [
+              { "do": "laps", "count": 1, "timeMs": 90000, "driveMs": 20000 },
+              { "do": "leave" },
+              { "do": "join", "atMs": 300 },
+              { "do": "laps", "count": 1, "timeMs": 90000, "driveMs": 5000 }
+            ] }
+          ]
+        }
+        """;
+
+    /// <summary>The car states for ACPitwall's 3D view (docs/acpitwall-bridge.md, "Car states"), from clients that send faster than 20 Hz.</summary>
+    [Test, CancelAfter(90_000)]
+    public async Task SendsTheMovementOfTheCars(CancellationToken token)
+    {
+        using var server = await TestServer.StartAsync(token, sendRateHz: 30);
+
+        var (exitCode, _, errors) = await server.PlayAsync(DrivingScenario, token);
+
+        Assert.That(exitCode, Is.Zero, errors);
+        Assert.That(server.RefusedRequests, Is.Empty);
+        var batches = server.Positions.ToArray();
+        var cars = batches.SelectMany(b => CarStateSample.Read(b.Body)).GroupBy(s => s.Car).ToDictionary(g => g.Key, g => g.ToArray());
+        Assert.That(cars.Keys, Is.EquivalentTo(new[] { 0, 1 }));
+        double interval = (batches[^1].At - batches[0].At) / (batches.Length - 1d);
+        TestContext.Out.WriteLine($"{batches.Length} batches, one every {interval:F0} ms, {batches.Average(b => b.Body.Length):F0} bytes on average");
+        Assert.That(interval, Is.InRange(80, 160));
+        Assert.That(batches.Select(b => BitConverter.ToUInt32(b.Body, 4)).Distinct(), Has.Exactly(1).Items, "one session");
+
+        foreach (var (car, samples) in cars)
+        {
+            var steps = samples.Zip(samples.Skip(1), (from, to) => (From: from, To: to)).ToArray();
+            Assert.That(steps.All(s => s.To.TimeMs > s.From.TimeMs), "rising sample times");
+            var drives = samples.GroupBy(s => s.Motion).Select(g => g.ToArray()).ToArray();
+            Assert.That(drives, Has.Length.EqualTo(2), $"car {car}: one drive before and one after the jump or rejoin");
+
+            var first = drives[0];
+            double rate = (first.Length - 1) * 1000d / (first[^1].TimeMs - first[0].TimeMs);
+            var moving = drives.SelectMany(d => d.Zip(d.Skip(1), (from, to) => (From: from, To: to)))
+                .Where(s => s.From.Velocity.Length() > 5 && s.To.Velocity.Length() > 5 && s.To.TimeMs - s.From.TimeMs < 200).ToArray();
+            // the heading of the game: 0 looks along +z, the direction is (-sin, cos)
+            var headingErrors = moving.Select(s =>
+            {
+                var way = Vector3.Normalize(s.To.Position - s.From.Position) * (s.From.Gear == 0 ? -1 : 1);
+                var looks = new Vector3(-MathF.Sin(s.From.Rotation.X) - MathF.Sin(s.To.Rotation.X), 0, MathF.Cos(s.From.Rotation.X) + MathF.Cos(s.To.Rotation.X));
+                return Math.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(looks), way), -1, 1)) * 180 / Math.PI;
+            }).ToArray();
+            var speedErrors = moving.Select(s => Math.Abs(Vector3.Distance(s.From.Position, s.To.Position) * 1000 / (s.To.TimeMs - s.From.TimeMs)
+                / ((s.From.Velocity.Length() + s.To.Velocity.Length()) / 2) - 1)).Order().ToArray();
+            TestContext.Out.WriteLine($"car {car}: {samples.Length} samples, {rate:F2} Hz, steps {steps.Min(s => s.To.TimeMs - s.From.TimeMs)} to {steps.Max(s => s.To.TimeMs - s.From.TimeMs)} ms, "
+                + $"heading off by at most {headingErrors.Max():F2} degrees, speed off by {speedErrors[speedErrors.Length / 2]:P1} (median), steer {samples.Min(s => s.Steer)} to {samples.Max(s => s.Steer)}");
+            Assert.That(rate, Is.InRange(17.5, 20.3));
+            Assert.That(headingErrors.Max(), Is.LessThan(3));
+            Assert.That(speedErrors[speedErrors.Length / 2], Is.LessThan(0.05));
+            // from the pits to the finish line and the lap turn to the same side on the circle (against the sun seen from above: the wheel to the right)
+            Assert.That(moving.Average(s => s.From.Steer - 127d), Is.InRange(5, 15), "about 8 degrees of the wheel for a radius of 300 m");
+            Assert.That(moving.All(s => Math.Abs(s.From.WheelSpeed * 0.33 - s.From.Velocity.Length() * (s.From.Gear == 0 ? -1 : 1)) < s.From.Velocity.Length() * 0.2 + 1), "wheels");
+            Assert.That(samples.Where(s => s.Velocity.Length() == 0).All(s => s is { WheelSpeed: 0, Gear: 1 }));
+        }
+
+        Assert.That(cars[0].Any(s => s.Gear == 0) || cars[1].Any(s => s.Gear == 0), "backwards in the reverse gear");
+        Assert.That(cars.Values.All(c => c.Any(s => s.Velocity.Length() == 0)), "stands in the pits");
+    }
+
+    [Test, CancelAfter(60_000)]
+    public async Task SendsNoMovementWhileNobodyAsks(CancellationToken token)
+    {
+        using var server = await TestServer.StartAsync(token);
+        int before = 0, after = 0;
+
+        var (exitCode, _, _) = await server.PlayAsync(EndlessLaps, token, (o, bot) =>
+        {
+            if (Text(o, "event") != "lap" || (int)o["lap"]! is not (2 or 5 or 6))
+                return;
+            switch ((int)o["lap"]!)
+            {
+                case 2:
+                    server.WantsPositions = false;
+                    break;
+                case 5: // the poll is answered within a second
+                    before = server.Positions.Count;
+                    break;
+                case 6:
+                    after = server.Positions.Count;
+                    bot.StandardInput.Close();
+                    break;
+            }
+        });
+
+        Assert.That(exitCode, Is.Zero);
+        Assert.That(before, Is.GreaterThan(5));
+        Assert.That(after, Is.EqualTo(before));
+    }
+
+    /// <summary>An entry of POST /positions, read independently of the server's code.</summary>
+    private readonly record struct CarStateSample(int Car, int Flags, int Motion, long TimeMs, Vector3 Position, Vector3 Rotation, Vector3 Velocity,
+        double WheelSpeed, int Steer, int Gear, int Gas, int Rpm, float Spline)
+    {
+        public static IEnumerable<CarStateSample> Read(byte[] body)
+        {
+            int count = BitConverter.ToUInt16(body, 2);
+            Assert.That((body[0], body[1], body.Length), Is.EqualTo((1, 0, 24 + 44 * count)));
+            long serverTime = BitConverter.ToInt64(body, 8);
+            Assert.That(Math.Abs(BitConverter.ToInt64(body, 16) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), Is.LessThan(90_000));
+            for (int i = 0; i < count; i++)
+            {
+                int at = 24 + 44 * i;
+                float F32(int offset) => BitConverter.ToSingle(body, at + offset);
+                float F16(int offset) => (float)BitConverter.ToHalf(body, at + offset);
+                int wheel = body[at + 30] - 100;
+                yield return new CarStateSample(body[at], body[at + 1], BitConverter.ToUInt16(body, at + 2), serverTime + BitConverter.ToInt16(body, at + 4),
+                    new Vector3(F32(6), F32(10), F32(14)), new Vector3(F16(18), F16(20), F16(22)), new Vector3(F16(24), F16(26), F16(28)),
+                    (Math.Pow(10, Math.Abs(wheel) / 20d) - 1) * Math.Sign(wheel), body[at + 34], body[at + 35], body[at + 36],
+                    BitConverter.ToUInt16(body, at + 38), F32(40));
+            }
+        }
+    }
+
     private static string? Text(JsonNode node, string property) => (string?)node[property];
 
     private static double Speed(byte[] carUpdate) =>
@@ -421,12 +548,16 @@ public class ScenarioServerTests
         public string Folder { get; } = Directory.CreateTempSubdirectory("assettoserver-scenario-").FullName;
         public ConcurrentQueue<byte[]> Feed { get; } = new();
         public ConcurrentQueue<JsonNode> Events { get; } = new();
+        /// <summary>The batches of POST /positions and when they arrived.</summary>
+        public ConcurrentQueue<(long At, byte[] Body)> Positions { get; } = new();
+        /// <summary>Whether the bridge asks for car_states.</summary>
+        public volatile bool WantsPositions = true;
         public ConcurrentQueue<string> RefusedRequests { get; } = new();
         /// <summary>The car, and how many cars have sent their first update.</summary>
         public Action<byte, int>? OnFirstUpdate { get; set; }
         public Action<JsonNode>? OnEvent { get; set; }
 
-        private TestServer(bool carData, ulong? spectator, string reservedFor)
+        private TestServer(bool carData, ulong? spectator, string reservedFor, int sendRateHz)
         {
             int gamePort = FreePort(), pluginPort = FreePort(), bridgePort = FreePort();
             _httpPort = FreePort();
@@ -441,7 +572,7 @@ public class ScenarioServerTests
                 UDP_PLUGIN_LOCAL_PORT={pluginPort}
                 UDP_PLUGIN_ADDRESS=127.0.0.1:{((IPEndPoint)_plugin.Client.LocalEndPoint!).Port}
                 REGISTER_TO_LOBBY=0
-                CLIENT_SEND_INTERVAL_HZ=18
+                CLIENT_SEND_INTERVAL_HZ={sendRateHz}
                 MAX_CLIENTS=3
                 RESULT_SCREEN_TIME=1
                 RACE_OVER_TIME=5
@@ -498,9 +629,9 @@ public class ScenarioServerTests
         private string BridgeUrl { get; }
         public IPEndPoint Http => new(IPAddress.Loopback, _httpPort);
 
-        public static async Task<TestServer> StartAsync(CancellationToken token, bool carData = true, ulong? spectator = null, string reservedFor = "")
+        public static async Task<TestServer> StartAsync(CancellationToken token, bool carData = true, ulong? spectator = null, string reservedFor = "", int sendRateHz = 18)
         {
-            var server = new TestServer(carData, spectator, reservedFor);
+            var server = new TestServer(carData, spectator, reservedFor, sendRateHz);
             try
             {
                 _ = server.ReceiveFeedAsync();
@@ -633,7 +764,9 @@ public class ScenarioServerTests
             try
             {
                 string path = context.Request.Url!.AbsolutePath;
-                var body = await JsonNode.ParseAsync(context.Request.InputStream);
+                var content = new MemoryStream();
+                await context.Request.InputStream.CopyToAsync(content);
+                var body = path == "/positions" ? null : JsonNode.Parse(content.ToArray());
                 object answer = new { };
                 if (context.Request.Headers["Authorization"] != $"Bearer {Token}" || context.Request.Headers["X-ACPitwall-Steward-Protocol"] != "2")
                 {
@@ -653,8 +786,15 @@ public class ScenarioServerTests
                     answer = new
                     {
                         commands,
-                        events = new[] { "tyre_compound", "jump_start", "sector_split", "collision", "wrong_way", "jump", "incident", "app_message" }
+                        events = new[] { "tyre_compound", "jump_start", "sector_split", "collision", "wrong_way", "jump", "incident", "app_message", WantsPositions ? "car_states" : "" }
                     };
+                }
+                else if (path == "/positions")
+                {
+                    if (context.Request.ContentType != "application/octet-stream")
+                        RefusedRequests.Enqueue($"{path} {context.Request.ContentType}");
+                    Positions.Enqueue((Environment.TickCount64, content.ToArray()));
+                    context.Response.StatusCode = 204;
                 }
                 else if (path == "/events")
                 {

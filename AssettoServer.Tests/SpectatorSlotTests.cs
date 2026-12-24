@@ -143,6 +143,40 @@ public class SpectatorSlotTests
     }
 
     [Test]
+    public async Task CarStatesAreTakenOfDriversOnlyAndWhileACPitwallAsks()
+    {
+        using var bridge = new StewardAdjudicationBridge("http://127.0.0.1:8082/finish", "test-token", "2");
+        var queue = new StewardEventQueue();
+        using var states = new ServerStewardCarStates(bridge, queue, _session, _entryCars, _configuration);
+        await ConnectAll();
+        ((System.Diagnostics.Stopwatch)typeof(SessionManager).GetField("_timeSource", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_session)!).Start();
+        var connected = (Delegate)typeof(EntryCarManager).GetField(nameof(EntryCarManager.ClientConnected), BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_entryCars)!;
+        foreach (var handler in connected.GetInvocationList().Where(handler => handler.Target == states))
+        foreach (var car in _entryCars.EntryCars)
+            handler.DynamicInvoke(car.Client, EventArgs.Empty);
+
+        byte sequence = 0;
+        async Task<byte[]> Drive()
+        {
+            await Task.Delay(120); // the server time goes on
+            sequence++;
+            foreach (var car in _entryCars.EntryCars)
+                car.UpdatePosition(new PositionUpdateIn(sequence, sequence, new Vector3(10, 0, 0), Vector3.Zero, Vector3.Zero, 0, 0, 0, 0, 127, 127, 0, 0, default, 0, 0, 0));
+            var taken = new StewardCarState[StewardCarStateRecorder.Capacity];
+            return taken[..states.Recorder!.Take(taken, 0, out _)].Select(s => s.Car).ToArray();
+        }
+
+        Assert.That(await Drive(), Is.Empty);
+        queue.SetWanted([StewardEventKinds.CarStates]);
+        Assert.That(await Drive(), Is.EqualTo(new byte[] { Driver, Other }));
+        _entryCars.EntryCars[Other].Client = null;
+        Assert.That(await Drive(), Is.EqualTo(new byte[] { Driver }), "nobody drives the other car");
+        queue.SetWanted([StewardEventKinds.Collision]);
+        Assert.That(await Drive(), Is.Empty);
+        Assert.That(states.Recorder!.Enabled, Is.False);
+    }
+
+    [Test]
     public async Task ASpectatorGetsEveryCarAtTheFullRate()
     {
         await ConnectAll();

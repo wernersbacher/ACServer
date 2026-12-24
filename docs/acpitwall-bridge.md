@@ -1,10 +1,11 @@
 # ACPitwall bridge, protocol 2
 
-The bridge connects AssettoServer to the ACPitwall instance that started it. Protocol 2 has three parts:
+The bridge connects AssettoServer to the ACPitwall instance that started it. Protocol 2 has four parts:
 
 - `POST /finish`: at the end of a session AssettoServer asks for the Steward's decisions (penalties, lap decisions) before it writes the result. It retries the same session and lap count after temporary failures for up to 45 seconds, with an 8-second timeout per request. A `409` or an exhausted retry window triggers publication without Steward decisions.
 - `POST /commands`: the command channel. AssettoServer polls ACPitwall for live commands and hands in their results.
 - `POST /events`: server events (tyre compound changes, mandatory pit stops, jump starts, sector splits, car resets, teleports to the pits, collisions, and what AssettoServer finds in the position updates: DRS detection crossings, driving the wrong way, jumps, short clips of collisions), the connection quality of each driver, only the kinds ACPitwall asks for over the command channel.
+- `POST /positions`: the movement of all cars as binary batches, about ten per second, for ACPitwall's 3D live view, only while ACPitwall asks for `car_states` ("Car states" below).
 
 On top of the command channel and the server events it carries the messages of ACPitwall's Steward app (CSP online events, "App messages").
 
@@ -104,7 +105,7 @@ Every poll of the command channel carries two more lists:
 ```json
 POST /commands
 {"results": [], "capabilities": [...],
- "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision", "drs_crossing", "wrong_way", "jump", "connection_quality", "incident"],
+ "eventCapabilities": ["tyre_compound", "mandatory_pit", "jump_start", "sector_split", "car_reset", "pit_teleport", "collision", "drs_crossing", "wrong_way", "jump", "connection_quality", "incident", "car_states"],
  "events": ["tyre_compound", "jump_start"]}
 ```
 
@@ -139,6 +140,8 @@ Every event has `kind`, `carId` (session car id), `guid` (SteamID64 of the drive
 | `app_message` | `payload` (the app's message) | a message of the driver's Steward app, only while the app messages are on ("App messages" below) |
 | `replay_saved` | `replayId`, `ok`, `file`, `size`, `error`, `startMs`, `endMs` | a replay requested with `save_replay` was written or failed, only with the ReplayPlugin loaded ("Replays" below) |
 | `connection_quality` | `reason` (`period`, `ghost_started`, `ghost_ended`), `intervalMs`, `pingMs`, `pingSamples`, `pingMaxMs`, `jitterMs`, `clockOffsetMs`, `clockOffsetChangeMs`, `updatesPerSec`, `staleUpdates`, `gapMaxMs`, `ghostPhases`, `ghostMs`, `ghosted` | every 10 s per driver, and when a ghost phase of the driver starts or ends (see Connection quality) |
+
+`car_states` is negotiated like these kinds but is no event: it never comes in `POST /events` ("Car states" below).
 
 ### Replays
 
@@ -228,6 +231,56 @@ A clip has at most 6800 samples in all, so the largest event fits into one batch
 The events are queued without ever blocking the game loop: at most 1024 wait, of them at most 64 `incident` (as many as can be open when a session changes); when the queue is full (or with a 65th incident) the oldest (incident) is dropped and counted, and `dropped` of the next batch tells ACPitwall how many it missed. The sender waits for an event, collects for 100 ms and sends up to 64 at once, in a body of at most 512 KiB (more events wait for the next batch). The JSON escapes only what JSON requires (quote, backslash, control characters), not `&`, `+`, `<`, `>`, `'` or `` ` ``. A batch that fails (network error, `401`, `404`, `405`, `5xx`) is sent again after a pause (0.5 s, doubling up to 10 s) while new events keep queueing; a `413` sends the same events again in batches of half the size (a single event that is still too large is dropped); a `400` drops the batch; `409` stops the events for the run. `dropped` counts every event lost since the last batch ACPitwall took: dropped by the full queue, in a batch answered `400` or `413`, or one that could not be written as JSON.
 
 The kinds a client causes by what it sends (`tyre_compound`, `mandatory_pit`, `jump_start`, `sector_split`, `collision` and the `pit_teleport` with `session_request`) are limited per car, so one client cannot push the events of other cars out of the queue: a token bucket of 32 events, refilled by 4 per second; `tyre_compound` and `mandatory_pit` only when the value changes within the bridge session (the first report of a driver and of a new session always goes); a `pit_teleport` with `session_request` at most every 5 s; `incident` has its own limit (see Incidents). What is over the limit is not sent and not counted in `dropped` (debug log only). `connection_quality` is limited by its timing: one event per driver every 10 s (64 drivers: 6.4 per second), at most one every 2 s while its ghost phases come and go. Delivery is at least once in order; ACPitwall treats a repeated event like a new one only where that is harmless (a compound change to the same compound is no change).
+
+## Car states
+
+For the 3D live view AssettoServer sends the position updates of the cars themselves. ACPitwall asks for them with `car_states` in `events` like for a server event (see Negotiation) and should do so only while somebody watches. While it does not ask, an update costs one check, nothing is kept and the sender sleeps.
+
+```
+POST /positions
+Content-Type: application/octet-stream
+```
+
+Same address and headers as the other requests; one body is one batch. A batch goes out about every 100 ms, none without a sample, one request at a time. ACPitwall answers `204`, `400`/`413` for a body it cannot read, `401` and `409` as above. Nothing is sent twice, since old positions are worthless: a batch that fails or gets no answer within 2 s is lost, and the pause before the next one doubles up to 5 s until one gets through. Meanwhile at most 1024 samples wait (the oldest go first), and those older than 1 s are not sent any more. After a `409` the car states are off for the run (`car_states` is no longer in `eventCapabilities`); the server events are not affected.
+
+### Batch, version 1
+
+Little endian, no padding: a header of 24 bytes, then `count` entries of 44 bytes. f16 is an IEEE 754 half.
+
+| offset | type | header |
+| --- | --- | --- |
+| 0 | u8 | version, 1 |
+| 1 | u8 | reserved, 0 |
+| 2 | u16 | `count`, 1 to 1024 |
+| 4 | u32 | session number (that of `POST /finish`); a batch holds samples of one session only |
+| 8 | i64 | server time (ms) when the batch was made |
+| 16 | i64 | wall time (Unix ms) of the same moment |
+
+| offset | type | entry |
+| --- | --- | --- |
+| 0 | u8 | session car id |
+| 1 | u8 | flags: bit 0 brake lights, bit 1 headlights (also when the server forces them on); the rest 0 |
+| 2 | u16 | motion id (see below) |
+| 4 | i16 | sample time minus the server time of the header (ms), so normally negative |
+| 6 | f32 x3 | world position (m) |
+| 18 | f16 x3 | rotation as the client sends it (rad): heading, pitch, roll. With heading h the car looks along (-sin h, cos h) in x and z. The range is not normalised |
+| 24 | f16 x3 | world velocity (m/s) |
+| 30 | u8 x4 | angular speed of the wheels front left, front right, rear left, rear right, as in the protocol: with v = value - 100 it is sign(v) × (10^(abs(v) / 20) - 1) rad/s |
+| 34 | u8 | steering wheel, degrees + 127, right positive |
+| 35 | u8 | gear: 0 reverse, 1 neutral, 2 first |
+| 36 | u8 | gas, 0 to 255 |
+| 37 | u8 | reserved, 0 |
+| 38 | u16 | engine rpm |
+| 40 | f32 | normalised spline position |
+
+- **Samples** are accepted position updates of a client, never calculated ones, in rising order of time per car (samples of different cars are not in order). A car that stops sending has no samples. The sample time is that of the client mapped to the server clock (see Positions); one more than 2 s old counts for its arrival, as in the replays.
+- **Rate**: on average at most 20 per second and car. The next sample is due 50 ms after the last one was due, so of a client at 25 Hz four of five go out and the steps are uneven (at 30 Hz about 33 and 67 ms). After a pause one extra sample can follow, so a second can hold 21. A client that sends slower than 20 Hz has all its updates in it.
+- **Cars**: those with a connected driver. No AI traffic, no spectator slot (the server passes nothing of it on).
+- **Motion id**: two samples of a car with the same id belong to one uninterrupted drive; never interpolate between different ids. It changes when the car moved farther than it can have driven (a teleport, a reset; the same rule as in the replays), when the driver leaves, at a new session, when the client's clock jumps back and when ACPitwall asks for the states again. It does not change for a mere gap in the samples. Ids are unique per run (until they wrap after 65536), not per car.
+- **Session change**: right after it a sample can still show the old place with the new session number, until the client has loaded the session; its motion id changes when the car is put to its new place. Samples of the old session that still wait are dropped.
+- A sample with a value that is not finite (also only as f16) is left out, and so is a car at x = z = 0, which has not sent a real position yet.
+
+20 cars take about 17.8 KB per second. A sample costs about 100 ns and allocates nothing (`StewardCarStateTests.BenchmarkAnUpdateAllocatesNothingAndIsCheap`).
 
 ## App messages
 
