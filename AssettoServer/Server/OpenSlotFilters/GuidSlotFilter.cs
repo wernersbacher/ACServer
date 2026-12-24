@@ -7,7 +7,7 @@ public class GuidSlotFilter : OpenSlotFilterBase
 {
     public override async ValueTask<bool> IsSlotOpenAsync(EntryList.Entry entry, ulong guid)
     {
-        if (entry.AllowedGuids.Count > 0 && !entry.AllowedGuids.Contains(guid))
+        if (!entry.Allows(guid))
         {
             return false;
         }

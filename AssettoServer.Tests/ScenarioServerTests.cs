@@ -3,10 +3,14 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AssettoServer.LoadTest;
+using AssettoServer.Server;
 using AssettoServer.Shared.Network.Packets;
+using AssettoServer.Shared.Network.Packets.Shared;
 
 namespace AssettoServer.Tests;
 
@@ -215,6 +219,180 @@ public class ScenarioServerTests
         Assert.That(Text(output.Single(o => Text(o, "event") == "failed"), "reason"), Does.Contain("connection was lost"));
     }
 
+    [Test, CancelAfter(60_000)]
+    public async Task OnlyTheListedDriversGetAReservedSlot(CancellationToken token)
+    {
+        const ulong anna = 76561198000000001;
+        using var server = await TestServer.StartAsync(token, reservedFor: $"{anna};76561198000000009");
+        using var http = LoadTestRun.CreateHttp(server.Http);
+        var info = await LoadTestRun.ReadServerAsync(http, null, null, "", token);
+        async Task<BotClient> JoinAsync(ulong guid, string car)
+        {
+            var client = new BotClient(1, new CollisionLog(), new ForwardLatency(), null, new BotDriver("Bot", guid, "", "", false, TestContext.Out.WriteLine, (_, _) => { }));
+            await client.ConnectAsync(server.Http.Address, info.TcpPort, info.UdpPort, car, new LocalContent(server.Folder), "", info.Features, true, token);
+            return client;
+        }
+
+        var refused = await Assert.ThrowsAsync<JoinRejectedException>(() => JoinAsync(anna + 1, "loadtest_car:2"));
+        Assert.That(refused!.Answer, Is.EqualTo(ACServerProtocol.NoSlotsAvailable));
+        using var driver = await JoinAsync(anna, "loadtest_car");
+        Assert.That(driver.SessionId, Is.EqualTo(2), "her slot, not the first free one");
+        using var other = await JoinAsync(anna + 1, "loadtest_car");
+        Assert.That(other.SessionId, Is.Zero);
+
+        var open = JsonNode.Parse(await http.GetStringAsync($"JSON|{anna + 1}", token))!["Cars"]!.AsArray().Select(car => (bool)car!["IsEntryList"]!);
+        Assert.That(open, Is.EqualTo(new[] { true, true, false }));
+    }
+
+    /// <summary>A driver and a player in a spectator slot (docs/spectator-slot.md), who joins while the race is closed.</summary>
+    [Test, CancelAfter(60_000)]
+    public async Task ASpectatorReceivesEverythingAndNobodyNoticesIt(CancellationToken token)
+    {
+        const byte camera = 1;
+        const ulong cameraGuid = 76561198000000009;
+        using var server = await TestServer.StartAsync(token, spectator: cameraGuid);
+        using var http = LoadTestRun.CreateHttp(server.Http);
+        var info = await LoadTestRun.ReadServerAsync(http, null, null, "", token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var running = new List<Task>();
+        async Task<(BotClient Client, ConcurrentQueue<(ACServerProtocol Id, byte First, string? Chat)> Received)> JoinAsync(string name, ulong guid, Task? loaded = null)
+        {
+            var received = new ConcurrentQueue<(ACServerProtocol, byte, string?)>();
+            var client = new BotClient(running.Count + 1, new CollisionLog(), new ForwardLatency(), null,
+                new BotDriver(name, guid, "", "", false, TestContext.Out.WriteLine, (id, reader) =>
+                {
+                    if (id == ACServerProtocol.Chat)
+                    {
+                        var chat = reader.ReadPacket<ChatMessage>();
+                        received.Enqueue((id, chat.SessionId, chat.Message));
+                    }
+                    else
+                        received.Enqueue((id, reader.Buffer.Length > reader.ReadPosition ? reader.Read<byte>() : (byte)0, null));
+                }));
+            await client.ConnectAsync(server.Http.Address, info.TcpPort, info.UdpPort, "loadtest_car", new LocalContent(server.Folder), "", info.Features, true, token);
+            var sample = new LapSample(new Vector3(10 * running.Count, 0, 0), Vector3.UnitX, 20, 1, 0, 0, 0.1f);
+            running.Add(client.RunAsync(() => loaded is { IsCompleted: false } ? null : new CarPose(sample, sample, 20), stop.Token));
+            return (client, received);
+        }
+
+        var anna = await JoinAsync("Anna", 76561198000000001);
+        var ben = await JoinAsync("Ben", 76561198000000002);
+        using (anna.Client)
+        using (ben.Client)
+        {
+            Assert.That(new[] { anna.Client.SessionId, ben.Client.SessionId }, Is.EqualTo(new[] { 0, 2 }), "not the spectator slot of the same car");
+            await Until(() => anna.Client.PositionsFrom(2) > 0 && ben.Client.PositionsFrom(0) > 0);
+
+            // Nobody waits for a spectator to load, who then gets the session that started meanwhile
+            var loaded = new TaskCompletionSource();
+            var loading = await JoinAsync("Cam", cameraGuid, loaded.Task);
+            using (loading.Client)
+            {
+                server.SendCommand(new { type = "next_session" });
+                await Until(() => anna.Received.Any(p => p.Id == ACServerProtocol.CurrentSessionUpdate));
+                Assert.That(loading.Received.Any(p => p.Id == ACServerProtocol.CurrentSessionUpdate), Is.False);
+                loaded.SetResult();
+                await Until(() => loading.Received.Any(p => p.Id == ACServerProtocol.CurrentSessionUpdate));
+                await loading.Client.SendCleanExitAsync(token);
+                await Until(() => server.Feed.Count(p => p[0] == (byte)UdpPluginProtocol.ClosedConnection) == 1);
+            }
+
+            await Task.Delay(1500, token); // the start of the race closes it
+            var closed = await Assert.ThrowsAsync<JoinRejectedException>(() => JoinAsync("Late", 76561198000000003));
+            Assert.That(closed!.Answer, Is.EqualTo(ACServerProtocol.SessionClosed));
+
+            var cam = await JoinAsync("Cam", cameraGuid);
+            using (cam.Client)
+            {
+                Assert.That(cam.Client.SessionId, Is.EqualTo(camera));
+                await Until(() => cam.Client.PositionsFrom(0) > 20 && cam.Client.PositionsFrom(2) > 20);
+                await cam.Client.SendAsync(new CollisionPacket(0, 50, Vector3.Zero), token);
+                await cam.Client.SendAsync(new JumpStartPacket(), token);
+                await cam.Client.SendAsync(new TyrePacket("S"), token);
+                await cam.Client.SendAsync(new SectorPacket(0, 30000, 0), token);
+                await cam.Client.SendAsync(new LapPacket(0, 90000, [30000, 30000, 30000], 0, 1), token);
+                await cam.Client.SendAsync(new ChatMessage { Message = "hello" }, token);
+                await Until(() => anna.Received.Any(p => p.Chat == "Cam: hello" && p.First == 255));
+                await Until(() => cam.Received.Any(p => p.Chat == "hello" && p.First == camera));
+                await anna.Client.SendAsync(new CollisionPacket(2, 50, Vector3.Zero), token);
+                await Until(() => server.Events.Any(e => Text(e, "kind") == "collision"));
+                Assert.That((int)JsonNode.Parse(await http.GetStringAsync("INFO", token))!["clients"]!, Is.EqualTo(2));
+                await Task.Delay(1500, token); // a round of car updates for the UDP plugin
+                await cam.Client.SendCleanExitAsync(token);
+                await Until(() => server.Feed.Count(p => p[0] == (byte)UdpPluginProtocol.ClosedConnection) == 2);
+                Assert.That(cam.Received.Any(p => p.Id == ACServerProtocol.LapCompleted && p.First == camera), Is.False);
+            }
+
+            await Task.Delay(300, token);
+            Assert.That(anna.Client.PositionsFrom(camera) + ben.Client.PositionsFrom(camera), Is.Zero);
+            Assert.That(anna.Received.Where(p => p.First == camera && p.Id is ACServerProtocol.CarConnected or ACServerProtocol.CarDisconnected
+                or ACServerProtocol.SectorSplit or ACServerProtocol.LapCompleted or ACServerProtocol.TyreCompoundChange), Is.Empty);
+            Assert.That(server.Events.Where(e => (int)e["carId"]! == camera), Is.Empty);
+            var feed = server.Feed.Where(p => p.Length > 1).ToArray();
+            Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.CarUpdate && p[1] == camera), Is.Zero);
+            Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.CarUpdate && p[1] == 0), Is.GreaterThan(0));
+            Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.ClientFirstUpdate && p[1] == camera), Is.EqualTo(2));
+            Assert.That(feed.Count(p => p[0] == (byte)UdpPluginProtocol.NewConnection), Is.EqualTo(4), "ACPitwall knows the spectator");
+
+            stop.Cancel();
+        }
+
+        await Task.WhenAll(running.Select(task => task.ContinueWith(_ => { }, CancellationToken.None)));
+
+        async Task Until(Func<bool> condition)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (!condition())
+                await Task.Delay(20, timeout.Token);
+        }
+    }
+
+    /// <summary>The spectator drives out of the pit lane, the game puts the car back into its box, and it stays there.</summary>
+    [Test, CancelAfter(60_000)]
+    public async Task ASpectatorIsSentBackToThePits(CancellationToken token)
+    {
+        const ulong cameraGuid = 76561198000000009;
+        using var server = await TestServer.StartAsync(token, spectator: cameraGuid);
+        using var http = LoadTestRun.CreateHttp(server.Http);
+        var info = await LoadTestRun.ReadServerAsync(http, null, null, "", token);
+        float x = 5;
+        int sentToPits = 0;
+        var chats = new ConcurrentQueue<string>();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var client = new BotClient(1, new CollisionLog(), new ForwardLatency(), null,
+            new BotDriver("Cam", cameraGuid, "", "", false, TestContext.Out.WriteLine, (id, reader) =>
+            {
+                if (id == ACServerProtocol.Chat)
+                    chats.Enqueue(reader.ReadPacket<ChatMessage>().Message);
+                else if (id == ACServerProtocol.CurrentSessionUpdate)
+                {
+                    Interlocked.Increment(ref sentToPits);
+                    Volatile.Write(ref x, 5);
+                }
+            }));
+        await client.ConnectAsync(server.Http.Address, info.TcpPort, info.UdpPort, "loadtest_car", new LocalContent(server.Folder), "", info.Features, true, token);
+        var run = client.RunAsync(() =>
+        {
+            var sample = new LapSample(new Vector3(Volatile.Read(ref x), 0, 50), Vector3.UnitX, 20, 1, 0, 0, 0.1f);
+            return new CarPose(sample, sample, 20);
+        }, stop.Token);
+
+        await Task.Delay(1000, token);
+        int before = sentToPits;
+        Volatile.Write(ref x, 200);
+        while (sentToPits == before)
+            await Task.Delay(50, token);
+        while (!chats.Any(chat => chat.Contains("back to the pits")))
+            await Task.Delay(50, token);
+        await Task.Delay((int)SpectatorPitRule.OutsideMs + 1000, token);
+        Assert.That(sentToPits, Is.EqualTo(before + 1), "quiet in the pits");
+        Assert.That(server.Events.Where(e => Text(e, "kind") is "pit_teleport" or "jump"), Is.Empty);
+
+        await stop.CancelAsync();
+        await run.ContinueWith(_ => { }, CancellationToken.None);
+    }
+
     private static string? Text(JsonNode node, string property) => (string?)node[property];
 
     private static double Speed(byte[] carUpdate) =>
@@ -244,7 +422,7 @@ public class ScenarioServerTests
         public Action<byte, int>? OnFirstUpdate { get; set; }
         public Action<JsonNode>? OnEvent { get; set; }
 
-        private TestServer(bool carData)
+        private TestServer(bool carData, ulong? spectator, string reservedFor)
         {
             int gamePort = FreePort(), pluginPort = FreePort(), bridgePort = FreePort();
             _httpPort = FreePort();
@@ -270,14 +448,14 @@ public class ScenarioServerTests
                 [RACE]
                 LAPS=4
                 WAIT_TIME=1
-                IS_OPEN=1
+                IS_OPEN={(spectator == null ? 1 : 0)}
 
                 [WEATHER_0]
                 GRAPHICS=3_clear
                 BASE_TEMPERATURE_AMBIENT=18
                 BASE_TEMPERATURE_ROAD=6
                 """);
-            File.WriteAllText(Path.Join(cfg, "entry_list.ini"), """
+            File.WriteAllText(Path.Join(cfg, "entry_list.ini"), $"""
                 [CAR_0]
                 MODEL=loadtest_car
                 SKIN=red
@@ -285,10 +463,12 @@ public class ScenarioServerTests
                 [CAR_1]
                 MODEL=loadtest_car
                 SKIN=blue
+                {(spectator == null ? "" : $"SPECTATOR_MODE=1\nGUID={spectator}")}
 
                 [CAR_2]
                 MODEL=loadtest_car
                 SKIN=green
+                GUID={reservedFor}
                 """);
             File.WriteAllText(Path.Join(cfg, "extra_cfg.yml"), """
                 UseSteamAuth: false
@@ -303,6 +483,8 @@ public class ScenarioServerTests
                 """);
             Write("content/tracks/loadtest/data/surfaces.ini", "\n[SURFACE_0]\nKEY=ROAD");
             Write("content/cars/loadtest_car/ui/ui_car.json", "{}");
+            if (spectator != null)
+                PitLaneFile.Write(Path.Join(Folder, "content/tracks/loadtest/ai/pit_lane.ai"), new Vector3(0, 0, 0), new Vector3(0, 0, 100));
             if (carData)
                 Write("content/cars/loadtest_car/data.acd", "car");
 
@@ -312,10 +494,11 @@ public class ScenarioServerTests
         }
 
         private string BridgeUrl { get; }
+        public IPEndPoint Http => new(IPAddress.Loopback, _httpPort);
 
-        public static async Task<TestServer> StartAsync(CancellationToken token, bool carData = true)
+        public static async Task<TestServer> StartAsync(CancellationToken token, bool carData = true, ulong? spectator = null, string reservedFor = "")
         {
-            var server = new TestServer(carData);
+            var server = new TestServer(carData, spectator, reservedFor);
             try
             {
                 _ = server.ReceiveFeedAsync();

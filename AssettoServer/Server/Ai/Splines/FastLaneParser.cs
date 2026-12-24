@@ -215,6 +215,13 @@ public class FastLaneParser
         return points;
     }
 
+    /// <summary>Parses a single line, also one that is no traffic spline (<c>pit_lane.ai</c>)</summary>
+    internal FastLane FromFile(string path)
+    {
+        using var file = File.OpenRead(path);
+        return FromFile(file, Path.GetFileName(path), false);
+    }
+
     private FastLane FromFile(Stream file, string name, bool smoothCamber, int idOffset = 0)
     {
         _logger.Debug("Loading AI spline {Path}", name);

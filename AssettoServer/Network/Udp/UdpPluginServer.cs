@@ -107,7 +107,7 @@ public class UdpPluginServer : BackgroundService
                 {
                     foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
                     {
-                        if (car.Client?.HasSentFirstUpdate == true)
+                        if (car.HasDriverOnTrack)
                         {
                             SendPacket(CarUpdateOf(car));
                         }
@@ -228,7 +228,7 @@ public class UdpPluginServer : BackgroundService
             var batch = new CarUpdateBatch(buffer);
             foreach (EntryCar car in _entryCarManager.ConnectedCars.Values)
             {
-                if (car.Client?.HasSentFirstUpdate == true && batch.Add(CarUpdateOf(car)))
+                if (car.HasDriverOnTrack && batch.Add(CarUpdateOf(car)))
                 {
                     Send(buffer, 0, batch.Complete());
                 }

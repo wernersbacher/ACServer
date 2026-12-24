@@ -59,7 +59,7 @@ internal sealed class ServerStewardConnectionQualityMonitor : IStewardConnection
     private void Attach(EntryCar car, ulong guid)
     {
         var tracker = Tracker();
-        if (tracker == null)
+        if (tracker == null || car.IsSpectator)
             return;
 
         lock (_lock)
@@ -101,7 +101,7 @@ internal sealed class ServerStewardConnectionQualityMonitor : IStewardConnection
                 // what is known of the connected drivers already; their intervals start now
                 foreach (var car in _entryCarManager.EntryCars)
                 {
-                    if (car.Client is { Guid: not 0 } client)
+                    if (car is { IsSpectator: false, Client: { Guid: not 0 } client })
                         tracker.Connect(car.SessionId, client.Guid, now, car.LastPositionUpdateTime,
                             car.ClockSync.HasEstimate ? car.Ping : null, car.ClockSync.HasEstimate ? car.TimeOffset : null);
                 }

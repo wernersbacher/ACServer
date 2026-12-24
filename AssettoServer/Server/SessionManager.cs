@@ -50,7 +50,7 @@ public class SessionManager : BackgroundLifecycleService
     public bool IsSoloSession => CurrentSession is { } session && _soloSessions.IsSolo(session.Configuration.Type);
 
     public virtual long ServerTimeMilliseconds => _timeSource.ElapsedMilliseconds;
-    private bool IsClientLoading => _entryCarManager.EntryCars.Any(c => c.Client is { HasSentFirstUpdate: false });
+    private bool IsClientLoading => _entryCarManager.EntryCars.Any(c => c is { IsSpectator: false, Client.HasSentFirstUpdate: false });
 
     public bool IsOpen
     {
@@ -348,7 +348,7 @@ public class SessionManager : BackgroundLifecycleService
         lock (_sessionLock)
         {
             var session = CurrentSession;
-            if (_stewardFinalization != null || session.HasSentRaceOverPacket)
+            if (_stewardFinalization != null || session.HasSentRaceOverPacket || client.EntryCar.IsSpectator)
                 return;
 
             var results = session.Results!;
@@ -460,7 +460,7 @@ public class SessionManager : BackgroundLifecycleService
         var previous = CurrentSession;
         var configuration = _configuration.Sessions[sessionId];
         var next = _sessionStateFactory(configuration);
-        next.Results = _entryCarManager.EntryCars.ToDictionary(car => car.SessionId, car => new EntryCarResult(car.Client));
+        next.Results = _entryCarManager.EntryCars.ToDictionary(car => car.SessionId, car => new EntryCarResult(car.IsSpectator ? null : car.Client));
         if (configuration is not { Type: SessionType.Practice, Infinite: true })
         {
             foreach (var car in _entryCarManager.EntryCars.Where(car => car.Client != null))
@@ -605,7 +605,8 @@ public class SessionManager : BackgroundLifecycleService
             if (target != null)
             {
                 SendCurrentSessionTo(target);
-                CarSentToPits?.Invoke(target, reason ?? StewardEventReasons.Plugin);
+                if (!target.EntryCar.IsSpectator)
+                    CarSentToPits?.Invoke(target, reason ?? StewardEventReasons.Plugin);
                 return;
             }
 
@@ -617,7 +618,11 @@ public class SessionManager : BackgroundLifecycleService
         }
     }
 
-    internal void NotifyCarReset(EntryCar car, System.Numerics.Vector3 before) => CarReset?.Invoke(car, before);
+    internal void NotifyCarReset(EntryCar car, System.Numerics.Vector3 before)
+    {
+        if (!car.IsSpectator)
+            CarReset?.Invoke(car, before);
+    }
 
     private void SendCurrentSessionTo(ACTcpClient client)
     {

@@ -70,7 +70,7 @@ public class ReplayPlugin : IHostedService
             int numAiMappings = 0;
             foreach (var entryCar in _entryCarManager.EntryCars)
             {
-                if (entryCar.Client?.HasSentFirstUpdate == true)
+                if (entryCar.HasDriverOnTrack)
                 {
                     var status = entryCar.Status;
                     _state.PlayerCars.Add((entryCar.SessionId, _motionIds.Get(status), status));

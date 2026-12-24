@@ -55,7 +55,7 @@ public class VoteManager
                 if (voteType == VoteType.KickPlayer)
                 {
                     if (!_entryCarManager.ConnectedCars.TryGetValue(target, out var car) ||
-                        car.Client is not { IsAdministrator: false } candidate || target == sessionId)
+                        car.IsSpectator || car.Client is not { IsAdministrator: false } candidate || target == sessionId)
                         return;
 
                     targetClient = candidate;
@@ -130,8 +130,8 @@ public class VoteManager
     {
         return voteType switch
         {
-            VoteType.KickPlayer => (byte)Math.Ceiling(_configuration.Server.KickQuorum / 100.0 * Math.Max(0, _entryCarManager.ConnectedCars.Count - 1)),
-            _ => (byte)Math.Ceiling(_configuration.Server.VotingQuorum / 100f * _entryCarManager.ConnectedCars.Count),
+            VoteType.KickPlayer => (byte)Math.Ceiling(_configuration.Server.KickQuorum / 100.0 * Math.Max(0, _entryCarManager.DriverCount - 1)),
+            _ => (byte)Math.Ceiling(_configuration.Server.VotingQuorum / 100f * _entryCarManager.DriverCount),
         };
     }
 }

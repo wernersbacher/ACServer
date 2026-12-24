@@ -173,7 +173,7 @@ public class KunosLobbyRegistration : BackgroundService
         queryParams["session"] = ((int)session.Configuration.Type).ToString();
         queryParams["timeleft"] = (session.TimeLeftMilliseconds / 1000).ToString();
         queryParams["port"] = _configuration.Server.UdpPort.ToString();
-        queryParams["clients"] = _entryCarManager.ConnectedCars.Count.ToString();
+        queryParams["clients"] = _entryCarManager.DriverCount.ToString();
         queryParams["track"] = _configuration.FullTrackName;
         queryParams["pickup"] = "1";
         builder.Query = queryParams.ToString();

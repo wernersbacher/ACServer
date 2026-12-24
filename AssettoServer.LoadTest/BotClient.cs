@@ -44,6 +44,7 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
     private int _tcpPackets;
     private int _udpPackets;
     private int _peerPositionPackets;
+    private readonly int[] _positionsFrom = new int[256];
     private int _weatherPackets;
     private int _pongs;
     private int _positionsSent;
@@ -64,6 +65,8 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
     /// <summary>The text that came with a kick.</summary>
     public string? KickMessage { get; private set; }
     public HandshakeResponse Handshake => _handshake;
+    /// <summary>How many position updates of another car arrived.</summary>
+    public int PositionsFrom(byte car) => Volatile.Read(ref _positionsFrom[car]);
     public string TrackName => _handshake.TrackName;
     public string TrackConfig => _handshake.TrackConfig;
 
@@ -566,7 +569,15 @@ internal sealed class BotClient(int number, CollisionLog collisions, ForwardLate
             {
                 _peerPositionPackets++;
                 if (id == ACServerProtocol.Extended)
+                {
                     latency.Received(receiveBuffer.AsSpan(0, length));
+                    // Packet id, message type and count, then the cars in groups of equal size
+                    int count = receiveBuffer[2];
+                    for (int i = 0; i < count; i++)
+                        _positionsFrom[receiveBuffer[3 + i * ((length - 3) / count)]]++;
+                }
+                else if (id == ACServerProtocol.PositionUpdate)
+                    _positionsFrom[receiveBuffer[1]]++;
             }
             else if (length >= 2 && id == ACServerProtocol.Extended && receiveBuffer[1] == (byte)CSPMessageTypeUdp.WeatherUpdate)
             {

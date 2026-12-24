@@ -22,7 +22,10 @@ namespace AssettoServer.Server;
 public class EntryCarManager : HostedLifecycleService
 {
     public EntryCar[] EntryCars { get; protected set; } = [];
+    /// <summary>Every occupied slot, also spectator slots.</summary>
     public ConcurrentDictionary<int, EntryCar> ConnectedCars { get; } = new();
+    /// <summary>The connected players without those in spectator slots, for everything that counts players.</summary>
+    public int DriverCount => ConnectedCars.Values.Count(car => !car.IsSpectator);
 
     private readonly ACServerConfiguration _configuration;
     private readonly IBlacklistService _blacklist;
@@ -133,7 +136,7 @@ public class EntryCarManager : HostedLifecycleService
                 client.EntryCar.Client = null;
                 client.IsConnected = false;
 
-                if (client.ChecksumStatus == ChecksumStatus.Succeeded)
+                if (client.ChecksumStatus == ChecksumStatus.Succeeded && !client.EntryCar.IsSpectator)
                     BroadcastPacket(new CarDisconnected { SessionId = client.SessionId });
 
                 client.EntryCar.Reset();
@@ -183,7 +186,7 @@ public class EntryCarManager : HostedLifecycleService
                 {
                     SessionId = target.SessionId,
                     Visible = SoloSessionPolicy.Visibility(viewer == target, aiDriven,
-                        _configuration.Extra.AiParams.HideAiCars, soloSession)
+                        _configuration.Extra.AiParams.HideAiCars, soloSession && !viewer.IsSpectator)
                 });
             }
         }
@@ -204,7 +207,19 @@ public class EntryCarManager : HostedLifecycleService
         }
     }
 
-    internal async Task<bool> TrySecureSlotAsync(ACTcpClient client, HandshakeRequest handshakeRequest)
+    /// <summary>
+    /// Whether the entry list reserves a spectator slot with the requested car for this player. A spectator takes no part in
+    /// the session, so such a slot can be joined while the session is closed.
+    /// </summary>
+    internal bool HasReservedSpectatorSlot(HandshakeRequest request)
+    {
+        var model = request.RequestedCar.Split(':')[0];
+        return EntryCars.Any(car => car.Model == model && car.IsSpectator && IsReservedFor(car, request.Guid));
+    }
+
+    private bool IsReservedFor(EntryCar car, ulong guid) => _configuration.EntryList.Cars[car.SessionId].AllowedGuids.Contains(guid);
+
+    internal async Task<bool> TrySecureSlotAsync(ACTcpClient client, HandshakeRequest handshakeRequest, bool spectatorOnly = false)
     {
         await _connectSemaphore.WaitAsync();
         try
@@ -213,7 +228,7 @@ public class EntryCarManager : HostedLifecycleService
                 return false;
 
             var isAdmin = await _adminService.IsAdminAsync(handshakeRequest.Guid);
-            var entryCar = await TrySecureSlotInternalAsync(handshakeRequest, isAdmin);
+            var entryCar = await TrySecureSlotInternalAsync(handshakeRequest, isAdmin, spectatorOnly);
             if (entryCar != null)
             {
                 entryCar.Reset();
@@ -241,7 +256,7 @@ public class EntryCarManager : HostedLifecycleService
         return false;
     }
 
-    protected virtual async Task<EntryCar?> TrySecureSlotInternalAsync(HandshakeRequest handshakeRequest, bool isAdmin)
+    protected virtual async Task<EntryCar?> TrySecureSlotInternalAsync(HandshakeRequest handshakeRequest, bool isAdmin, bool reservedSpectatorSlotOnly)
     {
         IEnumerable<EntryCar> candidates;
 
@@ -265,10 +280,16 @@ public class EntryCarManager : HostedLifecycleService
             candidates = EntryCars.Where(c => c.Model == handshakeRequest.RequestedCar);
         }
         
-        foreach (var entryCar in candidates.OrderByDescending(ec => _configuration.EntryList.Cars[ec.SessionId].AllowedGuids.Count))
+        if (reservedSpectatorSlotOnly)
+            candidates = candidates.Where(ec => ec.IsSpectator && IsReservedFor(ec, handshakeRequest.Guid));
+
+        // First the slots reserved for the player, those shared with fewer others first. Nobody who wants to drive should end
+        // up in a spectator slot of the same model
+        foreach (var entryCar in candidates.OrderByDescending(ec => IsReservedFor(ec, handshakeRequest.Guid))
+                     .ThenBy(ec => ec.IsSpectator)
+                     .ThenBy(ec => _configuration.EntryList.Cars[ec.SessionId].AllowedGuids.Count))
         {
-            if (entryCar.Client == null 
-                && (isAdmin || await _openSlotFilterChain.Value.IsSlotOpenAsync(_configuration.EntryList.Cars[entryCar.SessionId], handshakeRequest.Guid)))
+            if (entryCar.Client == null && await IsSlotOpenAsync(entryCar, handshakeRequest.Guid, isAdmin))
             {
                 return entryCar;
             }
@@ -277,22 +298,30 @@ public class EntryCarManager : HostedLifecycleService
         return null;
     }
     
+    // Admins get past every filter but the reservation of a slot for somebody else
+    private async ValueTask<bool> IsSlotOpenAsync(EntryCar car, ulong guid, bool isAdmin)
+    {
+        var entry = _configuration.EntryList.Cars[car.SessionId];
+        return isAdmin ? entry.Allows(guid) : await _openSlotFilterChain.Value.IsSlotOpenAsync(entry, guid);
+    }
+
     public virtual async Task<List<DetailResponseCar>> GetEntryListAsync(ulong guid)
     {
         bool isAdmin = guid != 0 && await _adminService.IsAdminAsync(guid);
         var cars = new List<DetailResponseCar>();
         foreach (var ec in EntryCars)
         {
+            var driver = ec.IsSpectator ? null : ec.Client;
             cars.Add(new DetailResponseCar
             {
                 Model = ec.Model,
                 Skin = ec.Skin,
-                IsEntryList = isAdmin || await _openSlotFilterChain.Value.IsSlotOpenAsync(_configuration.EntryList.Cars[ec.SessionId], guid),
-                DriverName = ec.Client?.Name,
-                DriverTeam = ec.Client?.Team,
-                DriverNation = ec.Client?.NationCode,
-                IsConnected = ec.Client != null,
-                ID = ec.Client?.HashedGuid
+                IsEntryList = await IsSlotOpenAsync(ec, guid, isAdmin),
+                DriverName = driver?.Name,
+                DriverTeam = driver?.Team,
+                DriverNation = driver?.NationCode,
+                IsConnected = driver != null,
+                ID = driver?.HashedGuid
             });
         }
 

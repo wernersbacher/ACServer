@@ -97,7 +97,7 @@ public class TagModePlugin : BackgroundService
     
     public bool TryPickRandomTagger([NotNullWhen(true)] out EntryCar? randomTagger)
     {
-        var players = _entryCarManager.EntryCars.Where(car => car.Client is { HasSentFirstUpdate: true }).ToList();
+        var players = _entryCarManager.EntryCars.Where(car => car.HasDriverOnTrack).ToList();
         if (players.Count < MinPlayers)
         {
             randomTagger = null;
@@ -112,7 +112,7 @@ public class TagModePlugin : BackgroundService
     {
         if (CurrentSession is { HasEnded: false }) return false;
         
-        if (_entryCarManager.EntryCars.Count(car => car.Client is { HasSentFirstUpdate: true }) >= MinPlayers)
+        if (_entryCarManager.EntryCars.Count(car => car.HasDriverOnTrack) >= MinPlayers)
         {
             if (tagger is null && !TryPickRandomTagger(out tagger))
                 return false;

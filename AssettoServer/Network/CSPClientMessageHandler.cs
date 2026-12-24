@@ -61,7 +61,10 @@ public class CSPClientMessageHandler
                             sender.Name, sender.SessionId, packetType, clientMessage.Data);
                     }
 
-                    _entryCarManager.BroadcastPacketUdp(in clientMessage);
+                    if (sender.EntryCar.IsSpectator)
+                        sender.SendPacketUdp(in clientMessage);
+                    else
+                        _entryCarManager.BroadcastPacketUdp(in clientMessage);
                 }
 
                 break;
@@ -109,7 +112,10 @@ public class CSPClientMessageHandler
                             sender.Name, sender.SessionId, packetType, clientMessage.Data);
                     }
                     
-                    _entryCarManager.BroadcastPacket(clientMessage);
+                    if (sender.EntryCar.IsSpectator)
+                        sender.SendPacket(clientMessage);
+                    else
+                        _entryCarManager.BroadcastPacket(clientMessage);
                 }
 
                 break;
@@ -128,6 +134,10 @@ public class CSPClientMessageHandler
             handler(sender, reader);
             return;
         }
+
+        // Nothing for the other players comes from an empty slot; the sender still gets its own broadcasts back
+        bool spectator = sender.EntryCar.IsSpectator;
+        if (spectator && sessionId.HasValue && sessionId != sender.SessionId) return;
 
         var clientMessage = reader.ReadPacket<CSPClientMessage>();
         clientMessage.SessionId = sender.SessionId;
@@ -153,6 +163,10 @@ public class CSPClientMessageHandler
                     client.SendPacketUdp(in clientMessage);
                 }
             }
+            else if (spectator)
+            {
+                sender.SendPacketUdp(in clientMessage);
+            }
             else
             {
                 _entryCarManager.BroadcastPacketUdp(in clientMessage, sender, range, false);
@@ -163,6 +177,10 @@ public class CSPClientMessageHandler
             if (sessionId.HasValue)
             {
                 _entryCarManager.EntryCars[sessionId.Value].Client?.SendPacket(clientMessage);
+            }
+            else if (spectator)
+            {
+                sender.SendPacket(clientMessage);
             }
             else
             {

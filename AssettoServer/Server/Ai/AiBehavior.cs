@@ -184,7 +184,7 @@ public class AiBehavior : BackgroundService
                 entryCar.RemoveUnsafeStates();
                 entryCar.GetInitializedStates(_initializedAiStates, _uninitializedAiStates);
             }
-            else if (IsSpawnTarget(entryCar.Client?.HasSentFirstUpdate == true,
+            else if (IsSpawnTarget(entryCar.HasDriverOnTrack,
                          _sessionManager.ServerTimeMilliseconds - entryCar.LastActiveTime,
                          aiParams.PlayerAfkTimeoutMilliseconds,
                          aiParams.TwoWayTraffic || aiParams.WrongWayTraffic,
@@ -409,7 +409,7 @@ public class AiBehavior : BackgroundService
                 return false;
             }
 
-            if (entryCar.Client?.HasSentFirstUpdate == true
+            if (entryCar.HasDriverOnTrack
                 && Vector3.DistanceSquared(entryCar.Status.Position, ops.Points[pointId].Position) < SpawnSafetyDistanceToPlayerSquared(entryCar))
             {
                 return false;
@@ -424,7 +424,7 @@ public class AiBehavior : BackgroundService
 
     private void AdjustOverbooking()
     {
-        int playerCount = _entryCarManager.EntryCars.Count(car => car.Client != null && car.Client.IsConnected);
+        int playerCount = _entryCarManager.EntryCars.Count(car => car is { IsSpectator: false, Client.IsConnected: true });
         var aiSlots = _entryCarManager.EntryCars.Where(car => car.Client == null && car.AiControlled).ToList(); // client null check is necessary here so that slots where someone is connecting don't count
 
         if (aiSlots.Count == 0)

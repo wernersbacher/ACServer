@@ -47,7 +47,13 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     public DriverOptionsFlags DriverOptionsFlags { get; internal set; }
     public string LegalTyres { get; set; } = "";
 
-    public bool IsSpectator { get; internal set; }
+    /// <summary>
+    /// A spectator slot (<c>SPECTATOR_MODE=1</c> in the entry list, docs/spectator-slot.md): its client receives everything,
+    /// but to the other players the slot looks empty, whoever is in it. Belongs to the slot, not to the driver.
+    /// </summary>
+    public bool IsSpectator => SpectatorMode != 0;
+    /// <summary>Whether somebody who finished loading drives this car. Never true for a spectator slot.</summary>
+    public bool HasDriverOnTrack => !IsSpectator && Client is { HasSentFirstUpdate: true };
     public string Model { get; set; }
     public string Skin { get; set; }
     public int SpectatorMode { get; internal set; }
@@ -187,8 +193,6 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
     internal void Reset()
     {
         ResetInvoked?.Invoke(this, EventArgs.Empty);
-        IsSpectator = false;
-        SpectatorMode = 0;
         LastActiveTime = 0;
         HasUpdateToSend = false;
         TimeOffset = 0;
@@ -243,9 +247,12 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
             return;
         }
 
-        PositionUpdateReceived?.Invoke(this, in positionUpdate);
+        if (!IsSpectator)
+        {
+            PositionUpdateReceived?.Invoke(this, in positionUpdate);
+            HasUpdateToSend = true;
+        }
 
-        HasUpdateToSend = true;
         LastRemoteTimestamp = positionUpdate.LastRemoteTimestamp;
         LastPositionUpdateTime = serverTime;
         
@@ -291,7 +298,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         status.NormalizedPosition = positionUpdate.NormalizedPosition;
         status.EndUpdate();
 
-        PositionUpdateApplied?.Invoke(this);
+        if (!IsSpectator)
+            PositionUpdateApplied?.Invoke(this);
     }
 
     public bool GetPositionUpdateForCar(EntryCar toCar, out PositionUpdateOut positionUpdateOut)
@@ -350,7 +358,8 @@ public partial class EntryCar : IEntryCar<ACTcpClient>
         }
 
         float distanceSquared = Vector3.DistanceSquared(status.Position, targetCarStatus.Position);
-        if (NetworkBubble.IsReducedRate(TargetCar != null, distanceSquared, NetworkDistanceSquared))
+        // A camera is not bound to a place on the track, it gets everything at the full rate
+        if (!toCar.IsSpectator && NetworkBubble.IsReducedRate(TargetCar != null, distanceSquared, NetworkDistanceSquared))
         {
             if ((_sessionManager.ServerTimeMilliseconds - OtherCarsLastSentUpdateTime[toCar.SessionId]) < OutsideNetworkBubbleUpdateRateMs)
             {

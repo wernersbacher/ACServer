@@ -22,7 +22,8 @@ public class CarListResponse : IOutgoingNetworkPacket
             writer.WriteUTF8String(CarResults[car.SessionId].Name);
             writer.WriteUTF8String(CarResults[car.SessionId].Team);
             writer.WriteUTF8String(CarResults[car.SessionId].NationCode);
-            writer.Write(car.IsSpectator);
+            // Whether the car is a spectator: never set, how the game shows such a car is unknown (docs/spectator-slot.md)
+            writer.Write(false);
             writer.Write(car.Status.DamageZoneLevel);
         }
     }

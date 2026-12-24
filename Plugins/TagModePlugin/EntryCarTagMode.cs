@@ -12,7 +12,7 @@ public class EntryCarTagMode
     private readonly EntryCar _entryCar;
     public bool IsTagged { get; private set; } = false;
 
-    public bool IsConnected => _entryCar.Client is { HasSentFirstUpdate: true };
+    public bool IsConnected => _entryCar.HasDriverOnTrack;
     public Color CurrentColor { get; private set; } = Color.Empty;
 
     public EntryCarTagMode(EntryCar entryCar, EntryCarManager entryCarManager, TagModeConfiguration configuration, TagModePlugin plugin)
@@ -61,7 +61,7 @@ public class EntryCarTagMode
 
     public void SetTagged(bool val = true)
     {
-        if (_entryCar.Client == null) return;
+        if (_entryCar.Client == null || _entryCar.IsSpectator) return;
         
         IsTagged = val;
         
@@ -74,6 +74,8 @@ public class EntryCarTagMode
 
     public void UpdateColor(Color color, bool disconnect = false)
     {
+        if (_entryCar.IsSpectator) return;
+
         CurrentColor = color;
         var packet = new TagModeColorPacket
         {

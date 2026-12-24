@@ -55,7 +55,7 @@ public class HttpController : ControllerBase
         return new InfoResponse
         {
             Cars = _cache.Cars,
-            Clients = _entryCarManager.ConnectedCars.Count,
+            Clients = _entryCarManager.DriverCount,
             Country = _cache.Country,
             CPort = _configuration.Server.HttpPort,
             Durations = _cache.Durations,
@@ -105,7 +105,7 @@ public class HttpController : ControllerBase
         return new DetailResponse
         {
             Cars = _cache.Cars,
-            Clients = _entryCarManager.ConnectedCars.Count,
+            Clients = _entryCarManager.DriverCount,
             Country = _cache.Country,
             CPort = _configuration.Server.HttpPort,
             Durations = _cache.Durations,

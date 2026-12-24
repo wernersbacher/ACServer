@@ -52,6 +52,7 @@ public class ACTcpClient : IClient
     public bool HasSentFirstUpdate { get; private set; }
     /// <summary>Per car whether collisions were on when the client's Lua script got the states, null before.</summary>
     private bool[]? _knownCollisionStates;
+    private SessionState? _handshakeSession;
     public bool IsConnected { get; set; }
     public TcpClient TcpClient { get; }
 
@@ -422,6 +423,7 @@ public class ACTcpClient : IClient
                         Name, cspFeatures, cspBuild, featureFieldDecoded);
 
                     AuthFailedResponse? response;
+                    bool isOpen;
                     if (id != ACServerProtocol.RequestNewConnection || handshakeRequest.ClientVersion != 202)
                         SendPacket(new UnsupportedProtocolResponse());
                     else if (Guid == 0)
@@ -432,7 +434,7 @@ public class ACTcpClient : IClient
                              && handshakeRequest.Password != _configuration.Server.Password
                              && !_configuration.Server.CheckAdminPassword(handshakeRequest.Password))
                         SendPacket(new WrongPasswordResponse());
-                    else if (!_sessionManager.IsOpen)
+                    else if (!(isOpen = _sessionManager.IsOpen) && !_entryCarManager.HasReservedSpectatorSlot(handshakeRequest))
                         SendPacket(new SessionClosedResponse());
                     else if (Name.Length == 0)
                         SendPacket(new AuthFailedResponse("Driver name cannot be empty."));
@@ -445,7 +447,7 @@ public class ACTcpClient : IClient
                     }
                     else if ((response = await _openSlotFilter.ShouldAcceptConnectionAsync(this, handshakeRequest)).HasValue)
                         SendPacket(response.Value);
-                    else if (!await _entryCarManager.TrySecureSlotAsync(this, handshakeRequest))
+                    else if (!await _entryCarManager.TrySecureSlotAsync(this, handshakeRequest, spectatorOnly: !isOpen))
                         SendPacket(new NoSlotsAvailableResponse());
                     else if (IsDisconnectRequested)
                         return;
@@ -469,7 +471,7 @@ public class ACTcpClient : IClient
                             Name, Guid, SessionId, EntryCar.Model, EntryCar.Skin);
 
                         var cfg = _configuration.Server;
-                        var session = _sessionManager.CurrentSession;
+                        var session = _handshakeSession = _sessionManager.CurrentSession;
                         var checksums = _checksumManager.GetChecksumsForHandshake(EntryCar.Model);
                         HandshakeResponse handshakeResponse = new HandshakeResponse
                         {
@@ -537,7 +539,7 @@ public class ACTcpClient : IClient
                     if (!HasStartedHandshake)
                         return;
                 }
-                else if (HasStartedHandshake)
+                else if (HasStartedHandshake && !(EntryCar.IsSpectator && IsAboutOwnCar(id)))
                 {
                     switch (id)
                     {
@@ -613,6 +615,21 @@ public class ACTcpClient : IClient
             await DisconnectAsync();
         }
     }
+
+    /// <summary>
+    /// What a client reports about its own car or votes for as a player. From a spectator slot all of it is dropped: the
+    /// other players, the plugins and ACPitwall get nothing.
+    /// </summary>
+    internal static bool IsAboutOwnCar(ACServerProtocol id) => id
+        is ACServerProtocol.DamageUpdate
+        or ACServerProtocol.SectorSplit
+        or ACServerProtocol.LapCompleted
+        or ACServerProtocol.TyreCompoundChange
+        or ACServerProtocol.MandatoryPitUpdate
+        or ACServerProtocol.VoteNextSession
+        or ACServerProtocol.VoteRestartSession
+        or ACServerProtocol.VoteKickUser
+        or ACServerProtocol.ClientEvent;
 
     private void OnClientEvent(PacketReader reader)
     {
@@ -710,6 +727,7 @@ public class ACTcpClient : IClient
         else
         {
             ChecksumPassed?.Invoke(this, EventArgs.Empty);
+            if (EntryCar.IsSpectator) return;
 
             _entryCarManager.BroadcastPacket(new CarConnected
             {
@@ -805,7 +823,7 @@ public class ACTcpClient : IClient
     private void OnVoteKickUser(PacketReader reader)
     {
         if (!_configuration.Extra.EnableKickPlayerVote ||
-            _configuration.Extra.VoteKickMinimumConnectedPlayers - 1 > _entryCarManager.ConnectedCars.Count) return;
+            _configuration.Extra.VoteKickMinimumConnectedPlayers - 1 > _entryCarManager.DriverCount) return;
         VoteKickUser voteKickUser = reader.ReadPacket<VoteKickUser>();
 
         _ = _voteManager.SetVote(SessionId, VoteType.KickPlayer, voteKickUser.Vote, voteKickUser.TargetSessionId);
@@ -822,7 +840,7 @@ public class ACTcpClient : IClient
                 SessionId = SessionId
             });
         }
-        else
+        else if (!EntryCar.IsSpectator)
         {
             if (!_configuration.Extra.EnableUnlimitedP2P && EntryCar.Status.P2PCount > 0)
                 EntryCar.Status.P2PCount--;
@@ -851,6 +869,9 @@ public class ACTcpClient : IClient
             EntryCars = carsInPage,
             CarResults = _sessionManager.GetCarListResults(),
         };
+        // The results know no spectators, but this one should find its own name
+        if (EntryCar.IsSpectator)
+            carListResponse.CarResults[SessionId] = new EntryCarResult(this);
 
         CarListResponseSending?.Invoke(this, new CarListResponseSendingEventArgs(carListResponse));
         SendPacket(carListResponse);
@@ -898,7 +919,8 @@ public class ACTcpClient : IClient
     {
         try
         {
-            var connectedCars = _entryCarManager.EntryCars.Where(c => c.Client != null || c.AiControlled).ToList();
+            var connectedCars = _entryCarManager.EntryCars
+                .Where(c => c == EntryCar || c is { IsSpectator: false, Client: not null } || c.AiControlled).ToList();
 
             SendPacket(new WelcomeMessage { Message = await _cspServerExtraOptions.GenerateWelcomeMessageAsync(this) });
 
@@ -944,6 +966,14 @@ public class ACTcpClient : IClient
 
             SendPacket(batched);
             SendMissedCollisionStates();
+
+            if (EntryCar.IsSpectator)
+            {
+                // Nobody waits for a spectator to load, so the session may have changed since the handshake
+                if (_handshakeSession != _sessionManager.CurrentSession)
+                    _sessionManager.SendCurrentSession(this);
+                SendChatMessage("You are in a spectator slot: the other players do not see your car, and your laps do not count.");
+            }
 
             if (ChecksumStatus == ChecksumStatus.Failed)
             {

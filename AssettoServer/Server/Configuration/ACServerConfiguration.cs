@@ -295,6 +295,11 @@ public partial class ACServerConfiguration
             }
         }
 
+        foreach (var entry in EntryList.Cars.Where(entry => entry.IsSpectator))
+        {
+            entry.AiMode = AiMode.None;
+        }
+
         if (Extra.AiParams.AiPerPlayerTargetCount == 0)
         {
             Extra.AiParams.AiPerPlayerTargetCount = EntryList.Cars.Count(c => c.AiMode != AiMode.None);
@@ -302,7 +307,7 @@ public partial class ACServerConfiguration
 
         if (Extra.AiParams.MaxAiTargetCount == 0)
         {
-            Extra.AiParams.MaxAiTargetCount = EntryList.Cars.Count(c => c.AiMode != AiMode.Fixed) * Extra.AiParams.AiPerPlayerTargetCount;
+            Extra.AiParams.MaxAiTargetCount = EntryList.Cars.Count(c => c.AiMode != AiMode.Fixed && !c.IsSpectator) * Extra.AiParams.AiPerPlayerTargetCount;
         }
         
         var filteredServerName = ServerDetailsIdRegex().Replace(Server.Name, "");

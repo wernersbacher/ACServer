@@ -373,7 +373,7 @@ public class AiState : IDisposable
             for (var i = 0; i < _entryCarManager.EntryCars.Length; i++)
             {
                 var playerCar = _entryCarManager.EntryCars[i];
-                if (playerCar.Client?.HasSentFirstUpdate == true)
+                if (playerCar.HasDriverOnTrack)
                 {
                     float distance = Vector3.DistanceSquared(playerCar.Status.Position, Status.Position);
 

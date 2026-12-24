@@ -7,6 +7,7 @@ A custom game server for Assetto Corsa, built for freeroam and racing events. Th
 - Steward bridge for [ACPitwall](https://acpitwall.de) (race control): live commands, server events, adjudicated results
 - Race fixes
 - Solo sessions (e.g. qualifying without traffic)
+- Spectator slots for cameras and commentators ([docs/spectator-slot.md](docs/spectator-slot.md))
 - `ScheduledWeatherPlugin` (weather changes at fixed times)
 - Opt-in batched car updates in the UDP plugin protocol
 - Connection ghosting

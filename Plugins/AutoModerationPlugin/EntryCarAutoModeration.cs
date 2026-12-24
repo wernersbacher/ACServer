@@ -118,7 +118,7 @@ public class EntryCarAutoModeration
     public void Update()
     {
         var client = _entryCar.Client;
-        if (client == null || !client.HasSentFirstUpdate || client.IsAdministrator)
+        if (client == null || !_entryCar.HasDriverOnTrack || client.IsAdministrator)
             return;
         
         var oldFlags = CurrentFlags;

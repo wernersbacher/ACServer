@@ -81,17 +81,25 @@ public partial class ChatService
 
             if (outArgs.Cancel) return;
             
+            var chatMessage = args.ChatMessage;
+            if (sender.EntryCar.IsSpectator)
+            {
+                // To the others the slot is empty: a message of the server naming the sender shows up in every client
+                sender.SendPacket(chatMessage);
+                chatMessage = new ChatMessage { SessionId = 255, Message = $"{sender.Name}: {chatMessage.Message}" };
+            }
+
             var oldVersionMessage = new ChatMessage {
-                Message = args.ChatMessage.Message,
-                SessionId = args.ChatMessage.SessionId
+                Message = chatMessage.Message,
+                SessionId = chatMessage.SessionId
             };
             oldVersionMessage.Message = EmoteRegex().Replace(oldVersionMessage.Message, "(emote)");
                 
             foreach (var car in _entryCarManager.EntryCars)
             {
-                if (car.Client is { HasSentFirstUpdate: true })
+                if (car.Client is { HasSentFirstUpdate: true } && !(car.IsSpectator && car.Client == sender))
                 {
-                    car.Client?.SendPacket(car.Client?.CSPVersion < CSPVersion.V0_1_80_p389 ? oldVersionMessage : args.ChatMessage);
+                    car.Client?.SendPacket(car.Client?.CSPVersion < CSPVersion.V0_1_80_p389 ? oldVersionMessage : chatMessage);
                 }
             }
         }

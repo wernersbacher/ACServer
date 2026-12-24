@@ -31,7 +31,7 @@ public class SystemdNotifyService : BackgroundService
         {
             var sessionType = _sessionManager.CurrentSession.Configuration.Type;
             var track = _configuration.FullTrackName;
-            var players = _entryCarManager.ConnectedCars.Count;
+            var players = _entryCarManager.DriverCount;
             _notifier.Notify(new ServiceState($"STATUS={sessionType} on {track}, {players} Players"));
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }

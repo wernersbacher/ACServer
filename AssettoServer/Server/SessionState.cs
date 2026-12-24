@@ -217,7 +217,7 @@ public class SessionState
             }
         }
 
-        ranked.AddRange(cars.Values.OrderBy(car => car.Client == null || car.IsSpectator).ThenBy(car => car.SessionId));
+        ranked.AddRange(cars.Values.OrderBy(car => car.IsSpectator ? 2 : car.Client == null ? 1 : 0).ThenBy(car => car.SessionId));
         Grid = ranked;
     }
 

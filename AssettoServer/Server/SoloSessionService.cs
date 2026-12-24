@@ -140,6 +140,8 @@ public class SoloSessionService : IHostedService
 
             // After the first update batch, which shows the cars as HideAiCars wants
             client.SendPacket(VisibilityOfOthers(client.EntryCar, soloSession: true));
+            if (client.EntryCar.IsSpectator) return;
+
             _entryCarManager.SendCarVisibility(client.EntryCar, aiDriven: false, soloSession: true);
             // The others get the collision state of cars only when their Lua scripts load, not for players joining later
             _entryCarManager.BroadcastPacket(new CollisionUpdatePacket
@@ -150,6 +152,7 @@ public class SoloSessionService : IHostedService
         }
     }
 
+    /// <summary>A spectator sees everybody, also in a solo session.</summary>
     private BatchedPacket VisibilityOfOthers(EntryCar viewer, bool soloSession)
     {
         var batched = new BatchedPacket();
@@ -161,7 +164,7 @@ public class SoloSessionService : IHostedService
             {
                 SessionId = car.SessionId,
                 Visible = SoloSessionPolicy.Visibility(ownCar: false, IsAiDriven(car),
-                    _configuration.Extra.AiParams.HideAiCars, soloSession)
+                    _configuration.Extra.AiParams.HideAiCars, soloSession && !viewer.IsSpectator)
             });
         }
 

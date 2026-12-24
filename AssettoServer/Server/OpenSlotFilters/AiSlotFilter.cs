@@ -18,7 +18,7 @@ public class AiSlotFilter : OpenSlotFilterBase
     public override async ValueTask<bool> IsSlotOpenAsync(EntryList.Entry entry, ulong guid)
     {
         if (entry.AiMode == AiMode.Fixed
-            || (_configuration.Extra.AiParams.MaxPlayerCount > 0 && _entryCarManager.ConnectedCars.Count >= _configuration.Extra.AiParams.MaxPlayerCount))
+            || (_configuration.Extra.AiParams.MaxPlayerCount > 0 && !entry.IsSpectator && _entryCarManager.DriverCount >= _configuration.Extra.AiParams.MaxPlayerCount))
         {
             return false;
         }

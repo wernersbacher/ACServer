@@ -64,7 +64,7 @@ public class ReplayMetadataProvider
             foreach (var car in _entryCarManager.ConnectedCars)
             {
                 var client = car.Value.Client;
-                if (client == null) continue;
+                if (client == null || car.Value.IsSpectator) continue;
 
                 infos.Add((byte)car.Key, new ReplayPlayerInfo
                 {
