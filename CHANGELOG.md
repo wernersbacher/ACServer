@@ -3,7 +3,7 @@
 This fork has its own version numbers (`v1.0.0` onwards), independent of upstream AssettoServer. Each version names
 the upstream commit it is based on.
 
-## Unreleased
+## v1.12.0 (2026-12-24)
 
 - **`GUID` in the entry list reserves a slot again**, for the listed drivers only (`a;b` for several), also against admins. Since `v1.1.0` it was ignored and anybody could take the slot. Unreadable GUIDs are logged; a slot without a readable one stays closed ([docs/reserved-slots.md](docs/reserved-slots.md)).
 - Spectator slots: the player in an entry list slot with `SPECTATOR_MODE=1` receives everything, while the slot looks empty to the other players and counts nowhere; reserved with `GUID` it can also be joined while the session is closed. A spectator who drives is sent back to the pits ([docs/spectator-slot.md](docs/spectator-slot.md)).
