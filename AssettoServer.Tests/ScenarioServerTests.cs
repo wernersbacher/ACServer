@@ -573,8 +573,12 @@ public class ScenarioServerTests
             }
         }
 
+        // With the runtime of the tests: the Release build of the server is self-contained, but its runtime is not copied here
         private ProcessStartInfo StartInfo(string program, params string[] arguments) =>
-            new("dotnet", [Path.Join(TestContext.CurrentContext.TestDirectory, program), .. arguments])
+            new("dotnet", ["exec",
+                "--runtimeconfig", Path.Join(TestContext.CurrentContext.TestDirectory, "AssettoServer.Tests.runtimeconfig.json"),
+                "--depsfile", Path.Join(TestContext.CurrentContext.TestDirectory, "AssettoServer.Tests.deps.json"),
+                Path.Join(TestContext.CurrentContext.TestDirectory, program), .. arguments])
             {
                 WorkingDirectory = Folder,
                 UseShellExecute = false,
