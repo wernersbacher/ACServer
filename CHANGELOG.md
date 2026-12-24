@@ -6,7 +6,7 @@ the upstream commit it is based on.
 ## Unreleased
 
 - **`GUID` in the entry list reserves a slot again**, for the listed drivers only (`a;b` for several), also against admins. Since `v1.1.0` it was ignored and anybody could take the slot. Unreadable GUIDs are logged; a slot without a readable one stays closed ([docs/reserved-slots.md](docs/reserved-slots.md)).
-- Spectator slots: the player in an entry list slot with `SPECTATOR_MODE=1` receives everything, while the slot looks empty to the other players and counts nowhere; reserved with `GUID` it can also be joined while the session is closed. A spectator who drives out of the pit lane is sent back, on tracks with a `pit_lane.ai` ([docs/spectator-slot.md](docs/spectator-slot.md)).
+- Spectator slots: the player in an entry list slot with `SPECTATOR_MODE=1` receives everything, while the slot looks empty to the other players and counts nowhere; reserved with `GUID` it can also be joined while the session is closed. A spectator who drives is sent back to the pits ([docs/spectator-slot.md](docs/spectator-slot.md)).
 - `--offline` keeps the Steward bridge to ACPitwall, which only ever connects to loopback. Before, offline mode switched it off.
 - The environment variable `ASSETTOSERVER_OFFLINE=1` starts the server in offline mode without a command line argument, for a server started by ACPitwall. The log says at the start that the server is offline.
 - Offline mode allows `AutoModerationPlugin`, `ReplayPlugin` and `ScheduledWeatherPlugin`, which open no connections. All other plugins are still refused.

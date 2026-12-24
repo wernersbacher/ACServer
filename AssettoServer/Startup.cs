@@ -70,7 +70,7 @@ public class Startup
         builder.RegisterType<ACTcpServer>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<ACUdpServer>().AsSelf().As<IHostedService>().SingleInstance();
         builder.RegisterType<ConnectionGhostService>().AsSelf().As<IHostedService>().SingleInstance();
-        builder.RegisterType<SpectatorPitService>().As<IHostedService>().SingleInstance();
+        builder.RegisterType<SpectatorStandstillService>().As<IHostedService>().SingleInstance();
         builder.RegisterModule(new WeatherModule(_configuration));
         builder.RegisterModule(new AiModule(_configuration));
         builder.RegisterType<FileBasedUserGroupProvider>().AsSelf().As<IUserGroupProvider>().As<IHostedService>().SingleInstance();

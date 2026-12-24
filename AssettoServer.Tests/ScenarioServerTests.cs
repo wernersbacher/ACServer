@@ -348,7 +348,7 @@ public class ScenarioServerTests
         }
     }
 
-    /// <summary>The spectator drives out of the pit lane, the game puts the car back into its box, and it stays there.</summary>
+    /// <summary>The spectator drives, the game puts the car back into its box, and it stays there.</summary>
     [Test, CancelAfter(60_000)]
     public async Task ASpectatorIsSentBackToThePits(CancellationToken token)
     {
@@ -356,7 +356,7 @@ public class ScenarioServerTests
         using var server = await TestServer.StartAsync(token, spectator: cameraGuid);
         using var http = LoadTestRun.CreateHttp(server.Http);
         var info = await LoadTestRun.ReadServerAsync(http, null, null, "", token);
-        float x = 5;
+        float x = 5, speed = 0;
         int sentToPits = 0;
         var chats = new ConcurrentQueue<string>();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -368,24 +368,28 @@ public class ScenarioServerTests
                 else if (id == ACServerProtocol.CurrentSessionUpdate)
                 {
                     Interlocked.Increment(ref sentToPits);
+                    Volatile.Write(ref speed, 0);
                     Volatile.Write(ref x, 5);
                 }
             }));
         await client.ConnectAsync(server.Http.Address, info.TcpPort, info.UdpPort, "loadtest_car", new LocalContent(server.Folder), "", info.Features, true, token);
         var run = client.RunAsync(() =>
         {
-            var sample = new LapSample(new Vector3(Volatile.Read(ref x), 0, 50), Vector3.UnitX, 20, 1, 0, 0, 0.1f);
-            return new CarPose(sample, sample, 20);
+            // Called for every position update
+            float driving = Volatile.Read(ref speed);
+            Volatile.Write(ref x, x + driving / 18);
+            var sample = new LapSample(new Vector3(Volatile.Read(ref x), 0, 50), Vector3.UnitX, driving, 1, 0, 0, 0.1f);
+            return new CarPose(sample, sample, driving);
         }, stop.Token);
 
-        await Task.Delay(1000, token);
+        await Task.Delay((int)SpectatorStandstill.SettleMs + 1000, token);
         int before = sentToPits;
-        Volatile.Write(ref x, 200);
+        Volatile.Write(ref speed, 10);
         while (sentToPits == before)
             await Task.Delay(50, token);
         while (!chats.Any(chat => chat.Contains("back to the pits")))
             await Task.Delay(50, token);
-        await Task.Delay((int)SpectatorPitRule.OutsideMs + 1000, token);
+        await Task.Delay((int)SpectatorStandstill.SettleMs + 1000, token);
         Assert.That(sentToPits, Is.EqualTo(before + 1), "quiet in the pits");
         Assert.That(server.Events.Where(e => Text(e, "kind") is "pit_teleport" or "jump"), Is.Empty);
 
@@ -483,8 +487,6 @@ public class ScenarioServerTests
                 """);
             Write("content/tracks/loadtest/data/surfaces.ini", "\n[SURFACE_0]\nKEY=ROAD");
             Write("content/cars/loadtest_car/ui/ui_car.json", "{}");
-            if (spectator != null)
-                PitLaneFile.Write(Path.Join(Folder, "content/tracks/loadtest/ai/pit_lane.ai"), new Vector3(0, 0, 0), new Vector3(0, 0, 100));
             if (carData)
                 Write("content/cars/loadtest_car/data.acd", "car");
 

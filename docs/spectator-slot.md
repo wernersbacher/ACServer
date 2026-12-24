@@ -42,19 +42,6 @@ The Assetto Corsa client always has a car and always sends its positions. The se
 
 In a spectator slot the player gets a chat message that says so.
 
-## Staying in the pit lane
-
-A spectator who drives out of the pit lane gets a chat message and is sent back to the pits, like with `/pit`: the server sends that client the running session again. ACPitwall's Steward app does the same sooner (after 1 s) and more precisely, because the game tells it where the pit lane is; the server covers clients without the app or with the steward off.
-
-The server only knows the pit lane from the AI line `ai/pit_lane.ai` of the track (of the layout, if that has an `ai` folder). The line also runs along the track before and after the real pit lane, so the check is wide on purpose:
-
-- Outside is more than 30 m from the line for 5 s without a break. The pit boxes of the four tracks measured are at most 9 m from the line, but near the line the car can stand on the track unnoticed: on some layouts within 30 m lies half a lap, on a kart track all of it. Drivers never see the car anyway.
-- Nothing is judged in the first 10 s after joining, after a session change and, for a car that may be on the grid, after the start of a race. A car on the grid is sent to the pits then, unless the grid is near the line.
-- The next try follows 15 s later at the earliest. After three tries without effect the server leaves the car alone until it is back at the line.
-- If the car is not near the line after joining, the line does not fit the pit boxes and the player is left alone (one try after a race started on the grid). The log says so.
-- Without a readable `pit_lane.ai` the server does nothing and says so at the start. The dedicated server files of the game's own tracks may lack it; copy the `ai` folder of the game's track.
-- Nobody is kicked.
-
 ### ACPitwall and other UDP plugins
 
 `NewConnection`, `ClientLoaded`, `CarInfo`, `Chat` and `ClosedConnection` come as for every other car, so ACPitwall knows who is in the slot, and commands (chat, kick, app messages) reach it. There is no `CarUpdate`, `ClientEvent` or `LapCompleted` for it, and none of the [server events](acpitwall-bridge.md#server-events) except `app_message`: the spectator is no car on the live map and in no gap, incident or penalty.
@@ -62,6 +49,14 @@ The server only knows the pit lane from the AI line `ai/pit_lane.ai` of the trac
 ### Plugins
 
 `EntryCar.IsSpectator` marks the slot, `EntryCar.HasDriverOnTrack` is true for loaded drivers only, `EntryCarManager.DriverCount` counts players without spectators. `ConnectedCars` holds spectators too. ReplayPlugin does not record a spectator, AutoModerationPlugin leaves it alone, TagModePlugin and RaceChallengePlugin do not let it play. A `/replay` of the spectator's own car shows the players but no AI traffic. Votes in the chat (VotingWeatherPlugin, VotingPresetPlugin) accept spectators.
+
+## Spectators do not drive
+
+A spectator who moves the car more than 10 m from where it stands gets a chat message and is sent back to the pits, like with `/pit`: the server sends that client the running session again. ACPitwall's Steward app does the same at 5 m, so it normally comes first.
+
+- The place is wherever the car was put: after joining, after a session change and after every teleport (by the game, an app or the server). On the grid the car may simply stand.
+- Rolling slowly does not move the place along, so a creeping car is caught as well.
+- Nothing is judged for 5 s after joining, a session change and being sent back.
 
 ## Limits
 
